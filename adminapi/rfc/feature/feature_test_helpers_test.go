@@ -90,12 +90,13 @@ func ExecuteRequest(r *http.Request, handler http.Handler) *httptest.ResponseRec
 
 // DeleteAllEntities clears all database tables
 func DeleteAllEntities() {
+	// Real DB cleanup: delete rows individually to avoid TRUNCATE latency on Cassandra 5.x
 	for _, tableInfo := range db.GetAllTableInfo() {
 		if err := truncateTable(tableInfo.TableName); err != nil {
 			fmt.Printf("failed to truncate table %s\n", tableInfo.TableName)
 		}
-		if tableInfo.CacheData {
-			db.GetCachedSimpleDao().RefreshAll(tableInfo.TableName)
+		if tableInfo.Cached {
+			db.GetCachedSimpleDao().RefreshAll(db.GetDefaultTenantId(), tableInfo.TableName)
 		}
 	}
 }
@@ -104,7 +105,18 @@ func truncateTable(tableName string) error {
 	dbClient := db.GetDatabaseClient()
 	cassandraClient, ok := dbClient.(*db.CassandraClient)
 	if ok {
-		return cassandraClient.DeleteAllXconfData(tableName)
+		tableInfo, err := db.GetTableInfo(tableName)
+		if err != nil {
+			return err
+		}
+		if tableInfo.Unsharded {
+			if tableName == db.TABLE_LOGS {
+				tableName = cassandraClient.GetTableNameFromLogKeyspace(tableName)
+			}
+			return cassandraClient.Query(fmt.Sprintf(`TRUNCATE table %s`, tableName)).Exec()
+		} else {
+			return cassandraClient.DeleteAllXconfData(db.GetDefaultTenantId(), tableName)
+		}
 	}
 	return nil
 }

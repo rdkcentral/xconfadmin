@@ -50,7 +50,9 @@ func GetSettingRulesAllExport(w http.ResponseWriter, r *http.Request) {
 		xhttp.AdminError(w, err)
 		return
 	}
-	all := GetAllSettingRules()
+
+	tenantId := xhttp.GetTenantId(r)
+	all := GetAllSettingRules(tenantId)
 	settingRules := []*logupload.SettingRule{}
 	for _, entity := range all {
 		if entity.ApplicationType == applicationType {
@@ -81,7 +83,9 @@ func GetSettingRuleOneExport(w http.ResponseWriter, r *http.Request) {
 		xhttp.WriteAdminErrorResponse(w, http.StatusBadRequest, "Id is blank")
 		return
 	}
-	settingRule, _ := GetOneSettingRule(id)
+
+	tenantId := xhttp.GetTenantId(r)
+	settingRule, _ := GetOneSettingRule(tenantId, id)
 	if settingRule == nil {
 		invalid := "Entity with id: " + id + " does not exist"
 		xhttp.WriteAdminErrorResponse(w, http.StatusNotFound, invalid)
@@ -118,7 +122,9 @@ func DeleteOneSettingRulesHandler(w http.ResponseWriter, r *http.Request) {
 		xwhttp.WriteXconfResponse(w, http.StatusMethodNotAllowed, nil)
 		return
 	}
-	_, err = DeleteSettingRule(id, applicationType)
+
+	tenantId := xhttp.GetTenantId(r)
+	_, err = DeleteSettingRule(tenantId, id, applicationType)
 	if err != nil {
 		xwhttp.WriteXconfResponse(w, http.StatusBadRequest, []byte(err.Error()))
 		return
@@ -167,8 +173,9 @@ func GetSettingRulesFilteredWithPage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	contextMap[xwcommon.APPLICATION_TYPE] = applicationType
+	contextMap[xwcommon.TENANT_ID] = xhttp.GetTenantId(r)
 
-	settingRules := FindByContextSettingRule(r, contextMap)
+	settingRules := FindByContextSettingRule(contextMap)
 	sort.Slice(settingRules, func(i, j int) bool {
 		return strings.Compare(strings.ToLower(settingRules[i].Name), strings.ToLower(settingRules[j].Name)) < 0
 	})
@@ -182,7 +189,7 @@ func GetSettingRulesFilteredWithPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func CreateSettingRuleHandler(w http.ResponseWriter, r *http.Request) {
-	_, err := auth.CanWrite(r, auth.DCM_ENTITY)
+	applicationType, err := auth.CanWrite(r, auth.DCM_ENTITY)
 	if err != nil {
 		xhttp.AdminError(w, err)
 		return
@@ -202,7 +209,9 @@ func CreateSettingRuleHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	err = CreateSettingRule(r, &settingRules)
+
+	tenantId := xhttp.GetTenantId(r)
+	err = CreateSettingRule(tenantId, applicationType, &settingRules)
 	if err != nil {
 		xhttp.AdminError(w, err)
 		return
@@ -215,7 +224,7 @@ func CreateSettingRuleHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func CreateSettingRulesPackageHandler(w http.ResponseWriter, r *http.Request) {
-	_, err := auth.CanWrite(r, auth.DCM_ENTITY)
+	applicationType, err := auth.CanWrite(r, auth.DCM_ENTITY)
 	if err != nil {
 		xhttp.AdminError(w, err)
 		return
@@ -232,10 +241,12 @@ func CreateSettingRulesPackageHandler(w http.ResponseWriter, r *http.Request) {
 		xhttp.WriteAdminErrorResponse(w, http.StatusBadRequest, response)
 		return
 	}
+
+	tenantId := xhttp.GetTenantId(r)
 	entitiesMap := map[string]xhttp.EntityMessage{}
 	for _, entity := range entities {
 		entity := entity
-		err := CreateSettingRule(r, &entity)
+		err := CreateSettingRule(tenantId, applicationType, &entity)
 		if err == nil {
 			entityMessage := xhttp.EntityMessage{
 				Status:  xcommon.ENTITY_STATUS_SUCCESS,
@@ -256,7 +267,7 @@ func CreateSettingRulesPackageHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func UpdateSettingRulesHandler(w http.ResponseWriter, r *http.Request) {
-	_, err := auth.CanWrite(r, auth.DCM_ENTITY)
+	applicationType, err := auth.CanWrite(r, auth.DCM_ENTITY)
 	if err != nil {
 		xhttp.AdminError(w, err)
 		return
@@ -277,7 +288,8 @@ func UpdateSettingRulesHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	err = UpdateSettingRule(r, &settingRules)
+	tenantId := xhttp.GetTenantId(r)
+	err = UpdateSettingRule(tenantId, applicationType, &settingRules)
 	if err != nil {
 		xhttp.AdminError(w, err)
 		return
@@ -290,7 +302,7 @@ func UpdateSettingRulesHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func UpdateSettingRulesPackageHandler(w http.ResponseWriter, r *http.Request) {
-	_, err := auth.CanWrite(r, auth.DCM_ENTITY)
+	applicationType, err := auth.CanWrite(r, auth.DCM_ENTITY)
 	if err != nil {
 		xhttp.AdminError(w, err)
 		return
@@ -306,10 +318,12 @@ func UpdateSettingRulesPackageHandler(w http.ResponseWriter, r *http.Request) {
 		xwhttp.WriteXconfResponse(w, http.StatusBadRequest, []byte(response))
 		return
 	}
+
+	tenantId := xhttp.GetTenantId(r)
 	entitiesMap := map[string]xhttp.EntityMessage{}
 	for _, entity := range entities {
 		entity := entity
-		err := UpdateSettingRule(r, &entity)
+		err := UpdateSettingRule(tenantId, applicationType, &entity)
 		if err == nil {
 			entityMessage := xhttp.EntityMessage{
 				Status:  xcommon.ENTITY_STATUS_SUCCESS,
@@ -340,6 +354,12 @@ func createNumberOfSettingRulesHttpHeaders(entities []*logupload.SettingRule) ma
 }
 
 func SettingTestPageHandler(w http.ResponseWriter, r *http.Request) {
+	applicationType, err := auth.CanRead(r, auth.DCM_ENTITY)
+	if err != nil {
+		xhttp.AdminError(w, err)
+		return
+	}
+
 	settingTypes := r.URL.Query()[xwcommon.SETTING_TYPE]
 	if len(settingTypes) == 0 {
 		xhttp.AdminError(w, xwcommon.NewRemoteErrorAS(http.StatusBadRequest, "Define settings type"))
@@ -367,11 +387,16 @@ func SettingTestPageHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	applicationType, err := auth.CanRead(r, auth.DCM_ENTITY)
-	if err != nil {
-		xhttp.AdminError(w, err)
-		return
+	tenantId := xhttp.GetTenantId(r)
+	if contextMap[xwcommon.PARTNER_ID] != "" {
+		tenantIdFromPartner := xwhttp.ResolveTenantIdFromPartner(contextMap[xwcommon.PARTNER_ID])
+		if !strings.EqualFold(tenantId, tenantIdFromPartner) {
+			log.Errorf("Tenant ID mismatch: expected %s, got %s from partnerId", tenantId, tenantIdFromPartner)
+			xhttp.WriteAdminErrorResponse(w, http.StatusForbidden, "Tenant ID mismatch")
+			return
+		}
 	}
+	contextMap[xwcommon.TENANT_ID] = tenantId
 	contextMap[xwcommon.APPLICATION_TYPE] = applicationType
 
 	result := make(map[string]interface{})
