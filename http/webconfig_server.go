@@ -100,14 +100,6 @@ func NewDistributedLockConfig(conf *configuration.Config) *DistributedLockConfig
 	}
 }
 
-func NewDistributedLockConfig(conf *configuration.Config) *DistributedLockConfig {
-	return &DistributedLockConfig{
-		Enabled:  conf.GetBoolean("xconfwebconfig.xconf.distributed_lock_enabled", false),
-		TableTTL: int(conf.GetInt32("xconfwebconfig.xconf.distributed_lock_table_ttl", 5)),
-		RowTTL:   int(conf.GetInt32("xconfwebconfig.xconf.distributed_lock_table_row_ttl", 2)),
-	}
-}
-
 // testOnly=true ==> running unit test
 func NewWebconfigServer(sc *common.ServerConfig, testOnly bool, dc db.DatabaseClient, ec *ExternalConnectors) *WebconfigServer {
 	if ec == nil {

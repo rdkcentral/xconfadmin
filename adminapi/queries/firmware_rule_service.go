@@ -419,7 +419,7 @@ func validateOneFirmewareRule(tenantId string, firmwareRule corefw.FirmwareRule)
 		return err
 	}
 
-	err = validateMacListReferences(firmwareRule)
+	err = validateMacListReferences(tenantId, firmwareRule)
 	if err != nil {
 		return err
 	}

@@ -60,17 +60,6 @@ func GetTagsWithValuesByMember(tenantId string, member string) (map[string]strin
 	return filtered, len(xdasTags), err
 }
 
-func GetTagsWithValuesByMember(member string) (map[string]string, error) {
-	member = ToNormalizedEcm(member)
-	tagsAsHashes, err := GetGroupServiceConnector().GetGroupsMemberBelongsTo(member)
-	if err != nil {
-		log.Errorf("xdas error getting members by %s group: %s", member, err.Error())
-		return map[string]string{}, err
-	}
-	tagsMap := util.StringMap(tagsAsHashes.GetFields())
-	return filterTagEntriesWithValuesByPrefix(tagsMap), err
-}
-
 func filterTagEntriesByPrefix(ftEntries []string) []string {
 	tags := []string{}
 	for _, ftEntry := range ftEntries {
