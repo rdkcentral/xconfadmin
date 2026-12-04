@@ -20,24 +20,20 @@ package firmware
 import (
 	"fmt"
 	"net/http"
+	"strings"
 
 	xutil "github.com/rdkcentral/xconfadmin/util"
 
-	ef "github.com/rdkcentral/xconfwebconfig/dataapi/estbfirmware"
-
+	"github.com/rdkcentral/xconfadmin/adminapi/auth"
 	xcommon "github.com/rdkcentral/xconfadmin/common"
+	xhttp "github.com/rdkcentral/xconfadmin/http"
 	xshared "github.com/rdkcentral/xconfadmin/shared"
-
+	xwcommon "github.com/rdkcentral/xconfwebconfig/common"
+	ef "github.com/rdkcentral/xconfwebconfig/dataapi/estbfirmware"
+	xwhttp "github.com/rdkcentral/xconfwebconfig/http"
 	xwshared "github.com/rdkcentral/xconfwebconfig/shared"
 	coreef "github.com/rdkcentral/xconfwebconfig/shared/estbfirmware"
 	"github.com/rdkcentral/xconfwebconfig/util"
-
-	"github.com/rdkcentral/xconfadmin/adminapi/auth"
-	xhttp "github.com/rdkcentral/xconfadmin/http"
-
-	xwcommon "github.com/rdkcentral/xconfwebconfig/common"
-	xwhttp "github.com/rdkcentral/xconfwebconfig/http"
-
 	log "github.com/sirupsen/logrus"
 )
 
@@ -58,6 +54,12 @@ func writeErrorResponse(w http.ResponseWriter, r *http.Request, errorMsg string,
 }
 
 func GetFirmwareTestPageHandler(w http.ResponseWriter, r *http.Request) {
+	applicationType, err := auth.CanRead(r, auth.FIRMWARE_ENTITY)
+	if err != nil {
+		xhttp.AdminError(w, err)
+		return
+	}
+
 	// Extract the search parameters from query params
 	context := make(map[string]string)
 	xutil.AddQueryParamsToContextMap(r, context)
@@ -67,13 +69,24 @@ func GetFirmwareTestPageHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	tenantId := xhttp.GetTenantId(r)
+	if context[xwcommon.PARTNER_ID] != "" {
+		tenantIdFromPartner := xwhttp.ResolveTenantIdFromPartner(context[xwcommon.PARTNER_ID])
+		if !strings.EqualFold(tenantId, tenantIdFromPartner) {
+			log.Errorf("Tenant ID mismatch: expected %s, got %s from partnerId", tenantId, tenantIdFromPartner)
+			xhttp.WriteAdminErrorResponse(w, http.StatusForbidden, "Tenant ID mismatch")
+			return
+		}
+	}
+	context[xwcommon.TENANT_ID] = tenantId
+
 	// If input has any of these search-paramters, validate their values
 	searchValidators := map[string]ValueValidator{
 		xwcommon.ENV: func(id string) bool {
-			return id != "" && xwshared.GetOneEnvironment(id) != nil
+			return id != "" && xwshared.GetOneEnvironment(tenantId, id) != nil
 		},
 		xwcommon.MODEL: func(id string) bool {
-			return id != "" && xwshared.GetOneModel(id) != nil
+			return id != "" && xwshared.GetOneModel(tenantId, id) != nil
 		},
 		xwcommon.IP_ADDRESS: func(val string) bool {
 			return xwshared.NewIpAddress(val) != nil
@@ -111,12 +124,6 @@ func GetFirmwareTestPageHandler(w http.ResponseWriter, r *http.Request) {
 	convertedContext := coreef.GetContextConverted(context)
 
 	// Evaluate rule
-	applicationType, err := auth.CanRead(r, auth.FIRMWARE_ENTITY)
-	if err != nil {
-		xhttp.AdminError(w, err)
-		return
-	}
-
 	eval, err := ruleBase.Eval(context, convertedContext, applicationType, log.Fields{})
 	if err != nil {
 		errMsg := fmt.Sprintf("Rule Evaluation Error: %v", err)
