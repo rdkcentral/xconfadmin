@@ -329,37 +329,61 @@ func readBucketsInOrder(tenantId string, tagId string, bucketIds []int, startAft
 	var members []string
 	next := 0
 	batchSize := 1
+	// Buckets read from their start to their end. The cursor's bucket is only
+	// its unread remainder, so it says nothing about bucket size.
+	wholeBuckets, wholeMembers := 0, 0
 
 	for next < len(bucketIds) && len(members) < limit {
+		remaining := limit - len(members)
 		batch := bucketIds[next:min(next+batchSize, len(bucketIds))]
+
+		// Only the first bucket is certain to be needed. The others are read
+		// ahead, so together they may fetch at most about twice the remaining
+		// capacity, however large they turn out to be.
 		workItems := make([]bucketWorkItem, len(batch))
 		for i, bucketId := range batch {
-			workItems[i] = bucketWorkItem{bucketId: bucketId, limit: limit - len(members) + 1}
+			workItems[i] = bucketWorkItem{bucketId: bucketId, limit: remaining + 1}
+			if i > 0 {
+				workItems[i].limit = min(remaining+1, 2*remaining/(len(batch)-1)+1)
+			}
 		}
 		if next == 0 {
 			workItems[0].lastMember = startAfter
 		}
 
 		for i, result := range fetchBucketsConcurrent(tenantId, tagId, workItems, workers, queries) {
-			if result.err != nil {
-				return nil, 0, "", fmt.Errorf("failed to fetch members from bucket %d: %w", batch[i], result.err)
-			}
+			bucketMembers, err := result.members, result.err
 			needed := limit - len(members)
-			if len(result.members) > needed {
-				members = append(members, result.members[:needed]...)
-				return members, next + i, result.members[needed-1], nil
+			if fetched := len(bucketMembers); err == nil && fetched == workItems[i].limit && fetched <= needed {
+				// A capped read-ahead stopped short of what the page needs.
+				var rest []string
+				rest, err = fetchBucketMembersWithLimit(tenantId, tagId, batch[i], bucketMembers[fetched-1], needed-fetched+1, queries)
+				bucketMembers = append(bucketMembers, rest...)
 			}
-			members = append(members, result.members...)
+			if err != nil {
+				return nil, 0, "", fmt.Errorf("failed to fetch members from bucket %d: %w", batch[i], err)
+			}
+
+			if len(bucketMembers) > needed {
+				members = append(members, bucketMembers[:needed]...)
+				return members, next + i, bucketMembers[needed-1], nil
+			}
+			members = append(members, bucketMembers...)
 			if len(members) == limit {
 				return members, next + i + 1, "", nil
+			}
+			if next+i > 0 || startAfter == "" {
+				wholeBuckets++
+				wholeMembers += len(bucketMembers)
 			}
 		}
 		next += len(batch)
 
-		// Size the next batch from the members-per-bucket seen so far, so the
-		// read stops close to the limit instead of overshooting it.
-		perBucket := max(len(members)/next, 1)
-		batchSize = max(min((limit-len(members)+perBucket-1)/perBucket, workers), 1)
+		// Read ahead only the buckets expected to fit the page whole, going by
+		// the average whole bucket so far. Until one is known, read one at a time.
+		if wholeMembers > 0 {
+			batchSize = min(max((limit-len(members))*wholeBuckets/wholeMembers, 1), workers)
+		}
 	}
 
 	return members, next, "", nil
