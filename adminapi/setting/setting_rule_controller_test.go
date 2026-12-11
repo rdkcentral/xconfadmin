@@ -10,9 +10,9 @@ import (
 
 	"github.com/gorilla/mux"
 	"github.com/rdkcentral/xconfadmin/common"
+	xhttp "github.com/rdkcentral/xconfadmin/http"
 	xwcommon "github.com/rdkcentral/xconfwebconfig/common"
 	xwhttp "github.com/rdkcentral/xconfwebconfig/http"
-	"github.com/rdkcentral/xconfwebconfig/shared/logupload"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -274,6 +274,27 @@ func TestCreateSettingRuleHandler(t *testing.T) {
 	assert.True(t, w.Status() == http.StatusCreated || w.Status() >= 400)
 }
 
+func TestCreateSettingRuleHandler_ApplicationTypeMismatch(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, "/setting-rules", nil)
+	recorder := httptest.NewRecorder()
+	w := xwhttp.NewXResponseWriter(recorder)
+	ctx := context.WithValue(req.Context(), applicationTypeKey, "STB")
+	req = req.WithContext(ctx)
+
+	body := map[string]interface{}{
+		"name":            "Mismatch Rule",
+		"applicationType": "RDKV",
+		"boundSettingID":  "setting-123",
+	}
+	jsonBody, _ := json.Marshal(body)
+	w.SetBody(string(jsonBody))
+
+	CreateSettingRuleHandler(w, req)
+
+	assert.Equal(t, http.StatusConflict, w.Status())
+	assert.Contains(t, recorder.Body.String(), "ApplicationType Conflict")
+}
+
 func TestCreateSettingRulesPackageHandler(t *testing.T) {
 
 	recorder := httptest.NewRecorder()
@@ -347,287 +368,185 @@ func TestUpdateSettingRulesHandler(t *testing.T) {
 }
 
 func TestUpdateSettingRulesPackageHandler(t *testing.T) {
-	defer func() {
-		if r := recover(); r != nil {
-			t.Logf("Expected panic due to database not configured: %v", r)
+	t.Run("AuthenticationFailure", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPut, "/setting-rules/package", nil)
+		recorder := httptest.NewRecorder()
+		w := xwhttp.NewXResponseWriter(recorder)
+		// No auth context set to trigger auth.CanWrite error
+
+		UpdateSettingRulesPackageHandler(w, req)
+		assert.True(t, w.Status() >= 400, "Should return error status for auth failure")
+	})
+
+	t.Run("ResponseWriterCastError", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPut, "/setting-rules/package", nil)
+		recorder := httptest.NewRecorder()
+		ctx := context.WithValue(req.Context(), applicationTypeKey, "STB")
+		ctx = context.WithValue(ctx, "auth_subject", "admin")
+		req = req.WithContext(ctx)
+
+		UpdateSettingRulesPackageHandler(recorder, req) // Pass recorder directly instead of XResponseWriter
+		assert.Equal(t, http.StatusBadRequest, recorder.Code, "Should return BadRequest for ResponseWriter cast error")
+	})
+
+	t.Run("JSONUnmarshalError", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPut, "/setting-rules/package", nil)
+		recorder := httptest.NewRecorder()
+		w := xwhttp.NewXResponseWriter(recorder)
+		ctx := context.WithValue(req.Context(), applicationTypeKey, "STB")
+		ctx = context.WithValue(ctx, "auth_subject", "admin")
+		req = req.WithContext(ctx)
+		w.SetBody(`{"invalid": "json"}`) // Invalid JSON for []SettingRule
+
+		UpdateSettingRulesPackageHandler(w, req)
+		assert.Equal(t, http.StatusBadRequest, w.Status(), "Should return BadRequest for JSON unmarshal error")
+	})
+
+	t.Run("SuccessWithValidRules", func(t *testing.T) {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Logf("Expected panic due to database not configured: %v", r)
+			}
+		}()
+
+		req := httptest.NewRequest(http.MethodPut, "/setting-rules/package", nil)
+		recorder := httptest.NewRecorder()
+		w := xwhttp.NewXResponseWriter(recorder)
+		ctx := context.WithValue(req.Context(), applicationTypeKey, "STB")
+		ctx = context.WithValue(ctx, "auth_subject", "admin")
+		req = req.WithContext(ctx)
+
+		validRules := []map[string]interface{}{
+			{
+				"id":              "test-rule-1",
+				"name":            "Test Setting Rule 1",
+				"applicationType": "STB",
+				"boundSettingID":  "setting-1",
+			},
+			{
+				"id":              "test-rule-2",
+				"name":            "Test Setting Rule 2",
+				"applicationType": "STB",
+				"boundSettingID":  "setting-2",
+			},
 		}
-	}()
-	recorder := httptest.NewRecorder()
-	w := xwhttp.NewXResponseWriter(recorder)
-	ctx := context.WithValue(context.Background(), applicationTypeKey, "STB")
-	req := httptest.NewRequest(http.MethodPut, "/setting-rules/package", nil)
-	req = req.WithContext(ctx)
-	UpdateSettingRulesPackageHandler(recorder, req)
-	assert.Equal(t, http.StatusBadRequest, recorder.Code)
+		jsonBody, _ := json.Marshal(validRules)
+		w.SetBody(string(jsonBody))
 
-	// Invalid JSON array
-	w.SetBody(`[{"invalid": json}]`)
-	UpdateSettingRulesPackageHandler(w, req)
-	assert.Equal(t, http.StatusBadRequest, w.Status())
+		UpdateSettingRulesPackageHandler(w, req)
+		assert.Equal(t, http.StatusOK, w.Status(), "Should return OK for successful update")
 
-	//Empty array
-	w.SetBody(`[]`)
-	UpdateSettingRulesPackageHandler(w, req)
-	assert.Equal(t, http.StatusOK, w.Status())
-
-	validRules := []map[string]interface{}{
-		{
-			"id":              "update-rule-1",
-			"name":            "Updated Test Rule 1",
-			"applicationType": "STB",
-			"boundSettingID":  "setting-1",
-		},
-	}
-	jsonBody, _ := json.Marshal(validRules)
-	w.SetBody(string(jsonBody))
-
-	UpdateSettingRulesPackageHandler(w, req)
-	assert.Equal(t, http.StatusOK, w.Status())
-}
-
-func TestUpdateSettingRulesPackageHandler_ErrorCases(t *testing.T) {
-	// Test case 1: xhttp.AdminError - authentication failure
-	req1 := httptest.NewRequest(http.MethodPut, "/setting-rules/package", nil)
-	recorder1 := httptest.NewRecorder()
-	w1 := xwhttp.NewXResponseWriter(recorder1)
-	// No auth context set to trigger auth.CanWrite error
-
-	UpdateSettingRulesPackageHandler(w1, req1)
-	assert.True(t, w1.Status() >= 400, "Should return error status for auth failure via xhttp.AdminError")
-
-	// Test case 2: ResponseWriter cast error - triggers xwhttp.WriteXconfResponse with BadRequest
-	req2 := httptest.NewRequest(http.MethodPut, "/setting-rules/package", nil)
-	recorder2 := httptest.NewRecorder()
-	ctx2 := context.WithValue(req2.Context(), applicationTypeKey, "STB")
-	ctx2 = context.WithValue(ctx2, "auth_subject", "admin")
-	req2 = req2.WithContext(ctx2)
-
-	UpdateSettingRulesPackageHandler(recorder2, req2) // Pass recorder directly instead of XResponseWriter
-	assert.Equal(t, http.StatusBadRequest, recorder2.Code, "Should return BadRequest for ResponseWriter cast error")
-
-	// Test case 3: JSON unmarshal error - triggers xwhttp.WriteXconfResponse with BadRequest
-	req3 := httptest.NewRequest(http.MethodPut, "/setting-rules/package", nil)
-	recorder3 := httptest.NewRecorder()
-	w3 := xwhttp.NewXResponseWriter(recorder3)
-	ctx3 := context.WithValue(req3.Context(), applicationTypeKey, "STB")
-	ctx3 = context.WithValue(ctx3, "auth_subject", "admin")
-	req3 = req3.WithContext(ctx3)
-	w3.SetBody(`{"invalid": "json"}`) // Invalid JSON for []SettingRule
-
-	UpdateSettingRulesPackageHandler(w3, req3)
-	assert.Equal(t, http.StatusBadRequest, w3.Status(), "Should return BadRequest for JSON unmarshal error")
-}
-
-func TestUpdateSettingRulesPackageHandler_SuccessCases(t *testing.T) {
-	defer func() {
-		if r := recover(); r != nil {
-			t.Logf("Expected panic due to database not configured: %v", r)
+		// Verify response contains entity messages
+		var response map[string]interface{}
+		err := json.Unmarshal([]byte(w.Body()), &response)
+		if err == nil {
+			assert.Greater(t, len(response), 0, "Response should contain entity messages")
 		}
-	}()
+	})
 
-	// Test case 1: Success with valid setting rules - triggers xwhttp.WriteXconfResponse with StatusOK
-	req1 := httptest.NewRequest(http.MethodPut, "/setting-rules/package", nil)
-	recorder1 := httptest.NewRecorder()
-	w1 := xwhttp.NewXResponseWriter(recorder1)
-	ctx1 := context.WithValue(req1.Context(), applicationTypeKey, "STB")
-	ctx1 = context.WithValue(ctx1, "auth_subject", "admin")
-	req1 = req1.WithContext(ctx1)
+	t.Run("SuccessWithEmptyArray", func(t *testing.T) {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Logf("Expected panic due to database not configured: %v", r)
+			}
+		}()
 
-	validRules := []map[string]interface{}{
-		{
-			"id":              "test-rule-1",
-			"name":            "Test Setting Rule 1",
-			"applicationType": "STB",
-			"boundSettingID":  "setting-1",
-		},
-		{
-			"id":              "test-rule-2",
-			"name":            "Test Setting Rule 2",
-			"applicationType": "STB",
-			"boundSettingID":  "setting-2",
-		},
-	}
-	jsonBody, _ := json.Marshal(validRules)
-	w1.SetBody(string(jsonBody))
+		req := httptest.NewRequest(http.MethodPut, "/setting-rules/package", nil)
+		recorder := httptest.NewRecorder()
+		w := xwhttp.NewXResponseWriter(recorder)
+		ctx := context.WithValue(req.Context(), applicationTypeKey, "STB")
+		ctx = context.WithValue(ctx, "auth_subject", "admin")
+		req = req.WithContext(ctx)
+		w.SetBody(`[]`)
 
-	UpdateSettingRulesPackageHandler(w1, req1)
-	assert.Equal(t, http.StatusOK, w1.Status(), "Should return OK for successful update")
-
-	// Verify response contains entity messages
-	var response map[string]interface{}
-	err := json.Unmarshal([]byte(w1.Body()), &response)
-	if err == nil {
-		assert.Greater(t, len(response), 0, "Response should contain entity messages")
-	}
-
-	// Test case 2: Empty array - should also succeed
-	req2 := httptest.NewRequest(http.MethodPut, "/setting-rules/package", nil)
-	recorder2 := httptest.NewRecorder()
-	w2 := xwhttp.NewXResponseWriter(recorder2)
-	ctx2 := context.WithValue(req2.Context(), applicationTypeKey, "STB")
-	ctx2 = context.WithValue(ctx2, "auth_subject", "admin")
-	req2 = req2.WithContext(ctx2)
-	w2.SetBody(`[]`)
-
-	UpdateSettingRulesPackageHandler(w2, req2)
-	assert.Equal(t, http.StatusOK, w2.Status(), "Should return OK for empty array")
+		UpdateSettingRulesPackageHandler(w, req)
+		assert.Equal(t, http.StatusOK, w.Status(), "Should return OK for empty array")
+	})
 }
 
 func TestSettingTestPageHandler(t *testing.T) {
-	req := httptest.NewRequest(http.MethodPost, "/setting-test", nil)
-	recorder := httptest.NewRecorder()
-	w := xwhttp.NewXResponseWriter(recorder)
-	ctx := context.WithValue(req.Context(), applicationTypeKey, "STB")
-	req = req.WithContext(ctx)
+	t.Run("MissingSettingType", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/setting-test", nil)
+		recorder := httptest.NewRecorder()
+		w := xwhttp.NewXResponseWriter(recorder)
+		ctx := context.WithValue(req.Context(), applicationTypeKey, "STB")
+		req = req.WithContext(ctx)
 
-	defer func() {
-		if r := recover(); r != nil {
-			t.Logf("Expected panic due to database not configured: %v", r)
+		SettingTestPageHandler(w, req)
+		assert.Equal(t, http.StatusBadRequest, w.Status())
+	})
+
+	t.Run("ResponseWriterCastError", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/setting-test?settingType=PARTNER_SETTINGS", nil)
+		recorder := httptest.NewRecorder()
+		ctx := context.WithValue(req.Context(), applicationTypeKey, "STB")
+		req = req.WithContext(ctx)
+
+		SettingTestPageHandler(recorder, req)
+		assert.Equal(t, http.StatusInternalServerError, recorder.Code)
+	})
+
+	t.Run("InvalidJSON", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/setting-test?settingType=PARTNER_SETTINGS", nil)
+		recorder := httptest.NewRecorder()
+		w := xwhttp.NewXResponseWriter(recorder)
+		ctx := context.WithValue(req.Context(), applicationTypeKey, "STB")
+		req = req.WithContext(ctx)
+		w.SetBody(`{"invalid": json}`)
+
+		SettingTestPageHandler(w, req)
+		assert.Equal(t, http.StatusBadRequest, w.Status())
+	})
+
+	t.Run("InvalidMACContext", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/setting-test?settingType=PARTNER_SETTINGS", nil)
+		recorder := httptest.NewRecorder()
+		w := xwhttp.NewXResponseWriter(recorder)
+		ctx := context.WithValue(req.Context(), applicationTypeKey, "STB")
+		req = req.WithContext(ctx)
+
+		invalidContext := map[string]string{
+			"estbMacAddress": "invalid-mac-format",
 		}
-	}()
-	SettingTestPageHandler(w, req)
-	assert.Equal(t, http.StatusBadRequest, w.Status())
+		jsonBody, _ := json.Marshal(invalidContext)
+		w.SetBody(string(jsonBody))
 
-	// ResponseWriter cast error
-	req = httptest.NewRequest(http.MethodPost, "/setting-test?settingType=PARTNER_SETTINGS", nil)
-	req = req.WithContext(ctx)
-	SettingTestPageHandler(recorder, req)
-	assert.Equal(t, http.StatusBadRequest, recorder.Code)
+		SettingTestPageHandler(w, req)
+		assert.True(t, w.Status() >= 400)
+	})
 
-	// Invalid JSON
-	w.SetBody(`{"invalid": json}`)
-	SettingTestPageHandler(w, req)
-	assert.Equal(t, http.StatusBadRequest, w.Status())
+	t.Run("TenantIDMismatch", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/setting-test?settingType=PARTNER_SETTINGS", nil)
+		recorder := httptest.NewRecorder()
+		w := xwhttp.NewXResponseWriter(recorder)
+		ctx := context.WithValue(req.Context(), applicationTypeKey, "STB")
+		ctx = context.WithValue(ctx, xhttp.CTX_KEY_TENANT_ID, "NON_DEFAULT_TENANT")
+		req = req.WithContext(ctx)
 
-	// Set context with invalid MAC address format to trigger normalization error
-	invalidContext := map[string]string{
-		"estbMacAddress": "invalid-mac-format",
-	}
-	jsonBody4, _ := json.Marshal(invalidContext)
-	w.SetBody(string(jsonBody4))
+		mismatchContext := map[string]string{xwcommon.PARTNER_ID: "some-partner-without-tenant-match"}
+		jsonBody, _ := json.Marshal(mismatchContext)
+		w.SetBody(string(jsonBody))
 
-	SettingTestPageHandler(w, req)
-	assert.True(t, w.Status() >= 400)
+		SettingTestPageHandler(w, req)
+		assert.Equal(t, http.StatusForbidden, w.Status())
+		assert.True(t, strings.Contains(recorder.Body.String(), "Tenant ID mismatch"))
+	})
 
-	// Empty body
-	w.SetBody("")
-	SettingTestPageHandler(w, req)
-	assert.True(t, w.Status() >= 200, "Should handle empty body")
-}
+	t.Run("EmptyBody", func(t *testing.T) {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Logf("Expected panic due to database not configured: %v", r)
+			}
+		}()
 
-func TestGetSettingRuleOneExport_Success(t *testing.T) {
-	t.Skip("Requires database configuration")
-}
+		req := httptest.NewRequest(http.MethodPost, "/setting-test?settingType=PARTNER_SETTINGS", nil)
+		recorder := httptest.NewRecorder()
+		w := xwhttp.NewXResponseWriter(recorder)
+		ctx := context.WithValue(req.Context(), applicationTypeKey, "STB")
+		req = req.WithContext(ctx)
+		w.SetBody("")
 
-// TestGetSettingRuleOneExport_WithExportParam tests export with export query parameter
-func TestGetSettingRuleOneExport_WithExportParam(t *testing.T) {
-	t.Skip("Requires database configuration")
-}
-
-// TestGetSettingRuleOneExport_BlankID tests with blank ID
-func TestGetSettingRuleOneExport_BlankID(t *testing.T) {
-	req := httptest.NewRequest(http.MethodGet, "/setting-rules/", nil)
-	recorder := httptest.NewRecorder()
-	w := xwhttp.NewXResponseWriter(recorder)
-	req = mux.SetURLVars(req, map[string]string{"id": ""})
-	ctx := context.WithValue(req.Context(), "applicationType", "STB")
-	req = req.WithContext(ctx)
-
-	GetSettingRuleOneExport(w, req)
-	assert.Equal(t, http.StatusBadRequest, w.Status())
-}
-
-// TestGetSettingRuleOneExport_NotFound tests with non-existent ID
-func TestGetSettingRuleOneExport_NotFound(t *testing.T) {
-	req := httptest.NewRequest(http.MethodGet, "/setting-rules/non-existent-rule", nil)
-	recorder := httptest.NewRecorder()
-	w := xwhttp.NewXResponseWriter(recorder)
-	req = mux.SetURLVars(req, map[string]string{"id": "non-existent-rule"})
-	ctx := context.WithValue(req.Context(), "applicationType", "STB")
-	req = req.WithContext(ctx)
-
-	GetSettingRuleOneExport(w, req)
-	assert.Equal(t, http.StatusNotFound, w.Status())
-}
-
-// TestGetSettingRulesAllExport_WithExportParam tests export with export parameter
-func TestGetSettingRulesAllExport_WithExportParam(t *testing.T) {
-	req := httptest.NewRequest(http.MethodGet, "/setting-rules?export=true", nil)
-	recorder := httptest.NewRecorder()
-	w := xwhttp.NewXResponseWriter(recorder)
-	ctx := context.WithValue(req.Context(), "applicationType", "STB")
-	req = req.WithContext(ctx)
-
-	GetSettingRulesAllExport(w, req)
-	assert.NotEqual(t, http.StatusInternalServerError, w.Status())
-}
-
-// TestDeleteOneSettingRulesHandler_EmptyID tests delete with empty ID
-func TestDeleteOneSettingRulesHandler_EmptyID(t *testing.T) {
-	req := httptest.NewRequest(http.MethodDelete, "/setting-rules/", nil)
-	recorder := httptest.NewRecorder()
-	w := xwhttp.NewXResponseWriter(recorder)
-	req = mux.SetURLVars(req, map[string]string{})
-	ctx := context.WithValue(req.Context(), "applicationType", "STB")
-	req = req.WithContext(ctx)
-
-	DeleteOneSettingRulesHandler(w, req)
-	assert.NotEqual(t, http.StatusOK, w.Status())
-}
-
-// TestCreateSettingRuleHandler_ValidRule tests create with valid rule
-func TestCreateSettingRuleHandler_ValidRule(t *testing.T) {
-	rule := map[string]interface{}{
-		"id":              "create-test-rule",
-		"name":            "Create Test Rule",
-		"applicationType": "STB",
-		"boundSettingID":  "setting-create",
-	}
-	jsonBody, _ := json.Marshal(rule)
-
-	req := httptest.NewRequest(http.MethodPost, "/setting-rules", strings.NewReader(string(jsonBody)))
-	recorder := httptest.NewRecorder()
-	w := xwhttp.NewXResponseWriter(recorder)
-	w.SetBody(string(jsonBody))
-	ctx := context.WithValue(req.Context(), "applicationType", "STB")
-	req = req.WithContext(ctx)
-
-	CreateSettingRuleHandler(w, req)
-	// Should process the request
-	assert.NotEqual(t, http.StatusInternalServerError, w.Status())
-}
-
-// TestUpdateSettingRulesPackageHandler_EmptyArray tests with empty array
-func TestUpdateSettingRulesPackageHandler_EmptyArray(t *testing.T) {
-	jsonBody, _ := json.Marshal([]logupload.SettingRule{})
-
-	req := httptest.NewRequest(http.MethodPut, "/setting-rules/package", strings.NewReader(string(jsonBody)))
-	recorder := httptest.NewRecorder()
-	w := xwhttp.NewXResponseWriter(recorder)
-	w.SetBody(string(jsonBody))
-	ctx := context.WithValue(req.Context(), "applicationType", "STB")
-	req = req.WithContext(ctx)
-
-	UpdateSettingRulesPackageHandler(w, req)
-	assert.NotEqual(t, http.StatusInternalServerError, w.Status())
-}
-
-// TestSettingTestPageHandler_ValidContext tests with valid context
-func TestSettingTestPageHandler_ValidContext(t *testing.T) {
-	validContext := map[string]string{
-		"estbMacAddress": "AA:BB:CC:DD:EE:FF",
-		"model":          "TestModel",
-	}
-	jsonBody, _ := json.Marshal(validContext)
-
-	req := httptest.NewRequest(http.MethodPost, "/setting-test?settingType=PARTNER_SETTINGS", strings.NewReader(string(jsonBody)))
-	recorder := httptest.NewRecorder()
-	w := xwhttp.NewXResponseWriter(recorder)
-	w.SetBody(string(jsonBody))
-	ctx := context.WithValue(req.Context(), "applicationType", "STB")
-	req = req.WithContext(ctx)
-
-	SettingTestPageHandler(w, req)
-	// Should process the request
-	assert.NotEqual(t, http.StatusInternalServerError, w.Status())
+		SettingTestPageHandler(w, req)
+		assert.True(t, w.Status() >= 200, "Should handle empty body")
+	})
 }

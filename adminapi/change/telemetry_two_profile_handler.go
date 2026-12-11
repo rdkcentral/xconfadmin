@@ -25,28 +25,21 @@ import (
 	"strconv"
 	"strings"
 
-	xutil "github.com/rdkcentral/xconfadmin/util"
-
-	"github.com/rdkcentral/xconfwebconfig/dataapi/dcm/telemetry"
-
+	"github.com/gorilla/mux"
+	"github.com/rdkcentral/xconfadmin/adminapi/auth"
 	xcommon "github.com/rdkcentral/xconfadmin/common"
-
-	xwcommon "github.com/rdkcentral/xconfwebconfig/common"
-
+	xhttp "github.com/rdkcentral/xconfadmin/http"
 	xshared "github.com/rdkcentral/xconfadmin/shared"
 	xlogupload "github.com/rdkcentral/xconfadmin/shared/logupload"
-
+	xutil "github.com/rdkcentral/xconfadmin/util"
 	"github.com/rdkcentral/xconfwebconfig/common"
+	xwcommon "github.com/rdkcentral/xconfwebconfig/common"
+	"github.com/rdkcentral/xconfwebconfig/dataapi/dcm/telemetry"
+	xwhttp "github.com/rdkcentral/xconfwebconfig/http"
 	"github.com/rdkcentral/xconfwebconfig/shared/logupload"
 	xwlogupload "github.com/rdkcentral/xconfwebconfig/shared/logupload"
 	"github.com/rdkcentral/xconfwebconfig/util"
-
-	"github.com/rdkcentral/xconfadmin/adminapi/auth"
-	xhttp "github.com/rdkcentral/xconfadmin/http"
-
-	xwhttp "github.com/rdkcentral/xconfwebconfig/http"
-
-	"github.com/gorilla/mux"
+	log "github.com/sirupsen/logrus"
 )
 
 func GetTelemetryTwoProfilesHandler(w http.ResponseWriter, r *http.Request) {
@@ -55,7 +48,9 @@ func GetTelemetryTwoProfilesHandler(w http.ResponseWriter, r *http.Request) {
 		xhttp.AdminError(w, err)
 		return
 	}
-	profiles := xlogupload.GetTelemetryTwoProfileListByApplicationType(applicationType)
+
+	tenantId := xhttp.GetTenantId(r)
+	profiles := xlogupload.GetTelemetryTwoProfileListByApplicationType(tenantId, applicationType)
 
 	res, err := xhttp.ReturnJsonResponse(profiles, r)
 	if err != nil {
@@ -226,7 +221,8 @@ func GetTelemetryTwoProfileByIdHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	profile := xlogupload.GetOneTelemetryTwoProfile(id)
+	tenantId := xhttp.GetTenantId(r)
+	profile := xlogupload.GetOneTelemetryTwoProfile(tenantId, id)
 	if profile == nil {
 		errorStr := fmt.Sprintf("Entity with id %s does not exist", id)
 		xhttp.WriteAdminErrorResponse(w, http.StatusNotFound, errorStr)
@@ -273,7 +269,8 @@ func GetTelemetryTwoProfilePageHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	profiles := xlogupload.GetAllTelemetryTwoProfileList(applicationType)
+	tenantId := xhttp.GetTenantId(r)
+	profiles := xlogupload.GetAllTelemetryTwoProfileList(tenantId, applicationType)
 	profilesPerPage := GeneratePageTelemetryTwoProfiles(profiles, pageNumber, pageSize)
 	if err != nil {
 		xhttp.WriteAdminErrorResponse(w, http.StatusBadRequest, err.Error())
@@ -309,7 +306,8 @@ func PostTelemetryTwoProfilesByIdListHandler(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	profiles := GetTelemetryTwoProfilesByIdList(applicationType, idList)
+	tenantId := xhttp.GetTenantId(r)
+	profiles := GetTelemetryTwoProfilesByIdList(tenantId, applicationType, idList)
 
 	res, err := xhttp.ReturnJsonResponse(profiles, r)
 	if err != nil {
@@ -357,6 +355,7 @@ func PostTelemetryTwoProfileFilteredHandler(w http.ResponseWriter, r *http.Reque
 	}
 	xutil.AddQueryParamsToContextMap(r, contextMap)
 	contextMap[xwcommon.APPLICATION_TYPE] = applicationType
+	contextMap[xwcommon.TENANT_ID] = xhttp.GetTenantId(r)
 
 	profiles := GetTelemetryTwoProfilesByContext(contextMap)
 	sort.SliceStable(profiles, func(i, j int) bool {
@@ -456,7 +455,7 @@ func PutTelemetryTwoProfileEntitiesHandler(w http.ResponseWriter, r *http.Reques
 func TelemetryTwoTestPageHandler(w http.ResponseWriter, r *http.Request) {
 	applicationType, err := auth.CanRead(r, auth.TELEMETRY_ENTITY)
 	if err != nil {
-		xhttp.WriteAdminErrorResponse(w, err.(xcommon.XconfError).StatusCode, err.Error())
+		xhttp.AdminError(w, err)
 		return
 	}
 
@@ -478,6 +477,16 @@ func TelemetryTwoTestPageHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	tenantId := xhttp.GetTenantId(r)
+	if contextMap[xwcommon.PARTNER_ID] != "" {
+		tenantIdFromPartner := xwhttp.ResolveTenantIdFromPartner(contextMap[xwcommon.PARTNER_ID])
+		if !strings.EqualFold(tenantId, tenantIdFromPartner) {
+			log.Errorf("Tenant ID mismatch: expected %s, got %s from partnerId", tenantId, tenantIdFromPartner)
+			xhttp.WriteAdminErrorResponse(w, http.StatusForbidden, "Tenant ID mismatch")
+			return
+		}
+	}
+	contextMap[xwcommon.TENANT_ID] = tenantId
 	contextMap[xwcommon.APPLICATION_TYPE] = applicationType
 
 	telemetryProfileService := telemetry.NewTelemetryProfileService()
