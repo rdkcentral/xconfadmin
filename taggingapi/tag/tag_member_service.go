@@ -37,6 +37,7 @@ const (
 	QueryGetMembersByBucketFirst = `SELECT member FROM tag_members_bucketed WHERE tenant_id = ? AND tag_id = ? AND bucket_id = ? LIMIT ?`
 
 	QueryGetPopulatedBuckets  = `SELECT bucket_id FROM tag_member_metadata WHERE tenant_id = ? AND shard_id = ? AND tag_id = ?`
+	QueryGetOneBucket         = `SELECT bucket_id FROM tag_member_metadata WHERE tenant_id = ? AND shard_id = ? AND tag_id = ? LIMIT 1`
 	QueryAddBucketMetadata    = `INSERT INTO tag_member_metadata (tenant_id, shard_id, tag_id, bucket_id) VALUES (?, ?, ?, ?)`
 	QueryGetAllTagIdsByShard  = `SELECT tag_id FROM tag_member_metadata WHERE tenant_id = ? AND shard_id = ?`
 	QueryDeleteBucketMembers  = `DELETE FROM tag_members_bucketed WHERE tenant_id = ? AND tag_id = ? AND bucket_id = ?`
@@ -246,6 +247,16 @@ func removeMembersFromBucket(tenantId string, tagId string, bucketId int, member
 func getPopulatedBuckets(tenantId string, tagId string) ([]int, error) {
 	shardId := strconv.Itoa(ds.GetShardId(tagId))
 	return queryColumn[int]("bucket_id", QueryGetPopulatedBuckets, tenantId, shardId, tagId)
+}
+
+// tagExists reads at most one row, so its cost does not grow with the tag.
+func tagExists(tenantId string, tagId string) (bool, error) {
+	shardId := strconv.Itoa(ds.GetShardId(tagId))
+	buckets, err := queryColumn[int]("bucket_id", QueryGetOneBucket, tenantId, shardId, tagId)
+	if err != nil {
+		return false, err
+	}
+	return len(buckets) > 0, nil
 }
 
 // GetMembersPaginated returns one page of members plus the Cassandra cost of
