@@ -31,10 +31,12 @@ type mockDbClient struct {
 
 type mockBatch struct {
 	statements []string
+	args       [][]any
 }
 
 func (b *mockBatch) Query(stmt string, args ...any) {
 	b.statements = append(b.statements, stmt)
+	b.args = append(b.args, args)
 }
 
 func (b *mockBatch) Size() int {

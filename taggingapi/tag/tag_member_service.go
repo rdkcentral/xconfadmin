@@ -95,17 +95,18 @@ func AddMembers(tenantId string, tagId string, members []string) (int, int, erro
 	updated := time.Now()
 	shardId := strconv.Itoa(ds.GetShardId(tagId))
 	agg := &errorAggregator{}
-	successCount := 0
+	var stored atomic.Int64
 
-	for bucketId, bucketMembers := range bucketGroups {
+	forEachBucket(bucketGroups, getWriteWorkerCount(), func(bucketId int, bucketMembers []string) {
 		if err := addMembersToBucket(tenantId, shardId, tagId, bucketId, bucketMembers, updated); err != nil {
 			agg.add(fmt.Errorf("bucket %d: %w", bucketId, err))
-		} else {
-			successCount += len(bucketMembers)
-			log.Debugf("Successfully added %d members to bucket %d for tag %s",
-				len(bucketMembers), bucketId, tagId)
+			return
 		}
-	}
+		stored.Add(int64(len(bucketMembers)))
+		log.Debugf("Successfully added %d members to bucket %d for tag %s",
+			len(bucketMembers), bucketId, tagId)
+	})
+	successCount := int(stored.Load())
 
 	// One aggregate ERROR line per call — a batch can spread over up to 1000
 	// buckets, and a Cassandra outage must not emit one error line per bucket.
@@ -153,23 +154,23 @@ func RemoveMembers(tenantId string, tagId string, members []string) (int, int, e
 
 	shardId := strconv.Itoa(ds.GetShardId(tagId))
 	agg := &errorAggregator{}
-	successCount := 0
+	var removed atomic.Int64
 
-	for bucketId, bucketMembers := range bucketGroups {
+	forEachBucket(bucketGroups, getWriteWorkerCount(), func(bucketId int, bucketMembers []string) {
 		if err := removeMembersFromBucket(tenantId, tagId, bucketId, bucketMembers); err != nil {
 			agg.add(fmt.Errorf("bucket %d: %w", bucketId, err))
 			// The delete failed, so the bucket cannot have become empty —
 			// skip the metadata cleanup check
-			continue
+			return
 		}
-		successCount += len(bucketMembers)
+		removed.Add(int64(len(bucketMembers)))
 		log.Debugf("Successfully removed %d members from bucket %d for tag %s",
 			len(bucketMembers), bucketId, tagId)
 		// Clean up bucket metadata if bucket is now empty
 		empty, err := isBucketEmpty(tenantId, tagId, bucketId)
 		if err != nil {
 			log.Warnf("Failed to check bucket %d for tag %s: %v (skipping cleanup)", bucketId, tagId, err)
-			continue
+			return
 		}
 		if empty {
 			err = ds.GetSimpleDao().Modify(QueryDeleteBucketMetadata, tenantId, shardId, tagId, strconv.Itoa(bucketId))
@@ -179,7 +180,8 @@ func RemoveMembers(tenantId string, tagId string, members []string) (int, int, e
 				log.Debugf("Deleted empty bucket %d metadata for tag %s", bucketId, tagId)
 			}
 		}
-	}
+	})
+	successCount := int(removed.Load())
 
 	// One aggregate ERROR line per call — see AddMembers.
 	if failedBuckets, firstError := agg.summary(); failedBuckets > 0 {
@@ -190,6 +192,35 @@ func RemoveMembers(tenantId string, tagId string, members []string) (int, int, e
 	}
 
 	return successCount, len(bucketGroups), nil
+}
+
+// forEachBucket runs fn once per bucket on up to workers goroutines and waits
+// for all of them. One bucket is handled by one goroutine.
+func forEachBucket(bucketGroups map[int][]string, workers int, fn func(bucketId int, members []string)) {
+	bucketIds := make(chan int, len(bucketGroups))
+	for bucketId := range bucketGroups {
+		bucketIds <- bucketId
+	}
+	close(bucketIds)
+
+	numWorkers := max(1, min(workers, len(bucketGroups)))
+	var wg sync.WaitGroup
+	for w := 0; w < numWorkers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for bucketId := range bucketIds {
+				fn(bucketId, bucketGroups[bucketId])
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+// getWriteWorkerCount is the read worker count, so a bulk write queues for
+// Cassandra on equal terms with one read.
+func getWriteWorkerCount() int {
+	return getReadWorkerCount()
 }
 
 // isBucketEmpty reads at most one member, so its cost does not grow with the

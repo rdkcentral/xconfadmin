@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"sync"
 	"testing"
 
 	xwcommon "github.com/rdkcentral/xconfwebconfig/common"
@@ -232,12 +233,16 @@ func TestRemoveMembers_DropsMetadataOnlyForEmptyBuckets(t *testing.T) {
 	}
 	emptied, stillPopulated, unreadable := buckets[0], buckets[1], buckets[2]
 
+	// Buckets are handled concurrently.
+	var mu sync.Mutex
 	var checkLimits []string
 	var modified [][]string
 	withMockDbClient(t, &mockDbClient{
 		queryFunc: func(query string, params ...string) ([]map[string]any, error) {
 			assert.Equal(t, QueryGetMembersByBucketFirst, query)
+			mu.Lock()
 			checkLimits = append(checkLimits, params[len(params)-1])
+			mu.Unlock()
 			switch params[2] {
 			case strconv.Itoa(stillPopulated):
 				return []map[string]any{{"member": "another-member"}}, nil
@@ -247,6 +252,8 @@ func TestRemoveMembers_DropsMetadataOnlyForEmptyBuckets(t *testing.T) {
 			return nil, nil
 		},
 		modifyFunc: func(query string, params ...string) error {
+			mu.Lock()
+			defer mu.Unlock()
 			modified = append(modified, append([]string{query}, params...))
 			return nil
 		},
