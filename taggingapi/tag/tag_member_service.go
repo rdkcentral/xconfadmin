@@ -34,7 +34,6 @@ const (
 	QueryAddMemberBucketed       = `INSERT INTO tag_members_bucketed (tenant_id, tag_id, bucket_id, member, updated) VALUES (?, ?, ?, ?, ?)`
 	QueryRemoveMemberBucketed    = `DELETE FROM tag_members_bucketed WHERE tenant_id = ? AND tag_id = ? AND bucket_id = ? AND member = ?`
 	QueryGetMembersByBucket      = `SELECT member FROM tag_members_bucketed WHERE tenant_id = ? AND tag_id = ? AND bucket_id = ? AND member > ? LIMIT ?`
-	QueryGetMembersCountByBucket = `SELECT count(*) FROM tag_members_bucketed WHERE tenant_id = ? AND tag_id = ? AND bucket_id = ?`
 	QueryGetMembersByBucketFirst = `SELECT member FROM tag_members_bucketed WHERE tenant_id = ? AND tag_id = ? AND bucket_id = ? LIMIT ?`
 
 	QueryGetPopulatedBuckets  = `SELECT bucket_id FROM tag_member_metadata WHERE tenant_id = ? AND shard_id = ? AND tag_id = ?`
@@ -42,8 +41,6 @@ const (
 	QueryGetAllTagIdsByShard  = `SELECT tag_id FROM tag_member_metadata WHERE tenant_id = ? AND shard_id = ?`
 	QueryDeleteBucketMembers  = `DELETE FROM tag_members_bucketed WHERE tenant_id = ? AND tag_id = ? AND bucket_id = ?`
 	QueryDeleteBucketMetadata = `DELETE FROM tag_member_metadata WHERE tenant_id = ? AND shard_id = ? AND tag_id = ? AND bucket_id = ?`
-
-	CountMembersCassandraResp = "count"
 
 	InvalidCursorErrorMsg = "invalid pagination cursor"
 )
@@ -169,12 +166,12 @@ func RemoveMembers(tenantId string, tagId string, members []string) (int, int, e
 		log.Debugf("Successfully removed %d members from bucket %d for tag %s",
 			len(bucketMembers), bucketId, tagId)
 		// Clean up bucket metadata if bucket is now empty
-		membersCount, err := getMembersCountOfBucket(tenantId, tagId, bucketId)
+		empty, err := isBucketEmpty(tenantId, tagId, bucketId)
 		if err != nil {
-			log.Warnf("Failed to check bucket %d count for tag %s: %v (skipping cleanup)", bucketId, tagId, err)
+			log.Warnf("Failed to check bucket %d for tag %s: %v (skipping cleanup)", bucketId, tagId, err)
 			continue
 		}
-		if membersCount == 0 {
+		if empty {
 			err = ds.GetSimpleDao().Modify(QueryDeleteBucketMetadata, tenantId, shardId, tagId, strconv.Itoa(bucketId))
 			if err != nil {
 				log.Warnf("Failed to delete empty bucket %d metadata for tag %s: %v", bucketId, tagId, err)
@@ -195,25 +192,14 @@ func RemoveMembers(tenantId string, tagId string, members []string) (int, int, e
 	return successCount, len(bucketGroups), nil
 }
 
-func getMembersCountOfBucket(tenantId string, tagId string, bucketId int) (int, error) {
-	rows, err := queryRows(QueryGetMembersCountByBucket, tenantId, tagId, strconv.Itoa(bucketId))
+// isBucketEmpty reads at most one member, so its cost does not grow with the
+// bucket.
+func isBucketEmpty(tenantId string, tagId string, bucketId int) (bool, error) {
+	members, err := getMembersFromBucket(tenantId, tagId, bucketId, "", 1)
 	if err != nil {
-		return 0, err
+		return false, err
 	}
-	if len(rows) == 0 {
-		return 0, nil
-	}
-	countVal, exists := rows[0][CountMembersCassandraResp]
-	if !exists || countVal == nil {
-		log.Errorf("Count result missing for bucket %d, tag %s", bucketId, tagId)
-		return 0, fmt.Errorf("count result missing")
-	}
-	count, ok := countVal.(int64)
-	if !ok {
-		log.Errorf("Failed to parse count for bucket %d, tag %s: unexpected type %T", bucketId, tagId, countVal)
-		return 0, fmt.Errorf("failed to parse count result")
-	}
-	return int(count), nil
+	return len(members) == 0, nil
 }
 
 func removeMembersFromBucket(tenantId string, tagId string, bucketId int, members []string) error {

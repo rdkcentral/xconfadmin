@@ -56,9 +56,6 @@ func TestDeleteTag_PartialXdasFailureReturnsError(t *testing.T) {
 			if isMetadataQuery(query) {
 				return []map[string]any{{"bucket_id": 1}}, nil
 			}
-			if strings.Contains(query, "count(*)") {
-				return []map[string]any{{"count": int64(1)}}, nil
-			}
 			return []map[string]any{{"member": "MFAIL"}, {"member": "MOK"}}, nil
 		},
 		execBatchFn: func(batch *mockBatch) error {

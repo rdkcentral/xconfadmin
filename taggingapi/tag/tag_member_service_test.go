@@ -1,8 +1,11 @@
 package tag
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
+	"slices"
+	"strconv"
 	"testing"
 
 	xwcommon "github.com/rdkcentral/xconfwebconfig/common"
@@ -209,4 +212,54 @@ func TestDynamicWorkerScaling(t *testing.T) {
 				"Workers %d should be <= %d for %d members", scaledWorkers, tc.expectedMax, tc.memberCount)
 		})
 	}
+}
+
+// After a removal the bucket metadata is dropped only for a bucket that is
+// now empty, and the check reads one row instead of counting the bucket.
+func TestRemoveMembers_DropsMetadataOnlyForEmptyBuckets(t *testing.T) {
+	setupTestEnvironment()
+	const tagId = "some-tag"
+
+	// Three members in three different buckets.
+	var members []string
+	var buckets []int
+	for i := 0; len(members) < 3; i++ {
+		member := fmt.Sprintf("member-%d", i)
+		if bucket := getBucketId(member); !slices.Contains(buckets, bucket) {
+			members = append(members, member)
+			buckets = append(buckets, bucket)
+		}
+	}
+	emptied, stillPopulated, unreadable := buckets[0], buckets[1], buckets[2]
+
+	var checkLimits []string
+	var modified [][]string
+	withMockDbClient(t, &mockDbClient{
+		queryFunc: func(query string, params ...string) ([]map[string]any, error) {
+			assert.Equal(t, QueryGetMembersByBucketFirst, query)
+			checkLimits = append(checkLimits, params[len(params)-1])
+			switch params[2] {
+			case strconv.Itoa(stillPopulated):
+				return []map[string]any{{"member": "another-member"}}, nil
+			case strconv.Itoa(unreadable):
+				return nil, errors.New("read timeout")
+			}
+			return nil, nil
+		},
+		modifyFunc: func(query string, params ...string) error {
+			modified = append(modified, append([]string{query}, params...))
+			return nil
+		},
+	})
+
+	removed, touched, err := RemoveMembers(db.GetDefaultTenantId(), tagId, members)
+	assert.NoError(t, err)
+	assert.Equal(t, 3, removed)
+	assert.Equal(t, 3, touched)
+
+	assert.Equal(t, []string{"1", "1", "1"}, checkLimits)
+	shardId := strconv.Itoa(db.GetShardId(tagId))
+	assert.Equal(t, [][]string{
+		{QueryDeleteBucketMetadata, db.GetDefaultTenantId(), shardId, tagId, strconv.Itoa(emptied)},
+	}, modified)
 }
