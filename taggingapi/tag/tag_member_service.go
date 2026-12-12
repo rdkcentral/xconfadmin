@@ -30,7 +30,6 @@ const (
 	MaxBatchSizeV2          = 5000
 	MaxWorkersV2            = 100
 	MaxMembersInTagResponse = 100000 // Max members returned in GetTagById
-	MemberFetchChunkSize    = 1000   // Chunk size for memory-safe pagination
 
 	QueryAddMemberBucketed       = `INSERT INTO tag_members_bucketed (tenant_id, tag_id, bucket_id, member, updated) VALUES (?, ?, ?, ?, ?)`
 	QueryRemoveMemberBucketed    = `DELETE FROM tag_members_bucketed WHERE tenant_id = ? AND tag_id = ? AND bucket_id = ? AND member = ?`
@@ -229,19 +228,7 @@ func removeMembersFromBucket(tenantId string, tagId string, bucketId int, member
 
 func getPopulatedBuckets(tenantId string, tagId string) ([]int, error) {
 	shardId := strconv.Itoa(ds.GetShardId(tagId))
-	rows, err := queryRows(QueryGetPopulatedBuckets, tenantId, shardId, tagId)
-	if err != nil {
-		return nil, err
-	}
-
-	buckets := make([]int, 0, len(rows))
-	for _, row := range rows {
-		if bucketId, ok := row["bucket_id"].(int); ok {
-			buckets = append(buckets, bucketId)
-		}
-	}
-
-	return buckets, nil
+	return queryColumn[int]("bucket_id", QueryGetPopulatedBuckets, tenantId, shardId, tagId)
 }
 
 // GetMembersPaginated returns one page of members plus the Cassandra cost of
@@ -401,19 +388,7 @@ func getMembersFromBucket(tenantId string, tagId string, bucketId int, lastMembe
 		args = []string{tenantId, tagId, strconv.Itoa(bucketId), lastMember, strconv.Itoa(limit)}
 	}
 
-	rows, err := queryRows(query, args...)
-	if err != nil {
-		return nil, err
-	}
-
-	members := make([]string, 0, len(rows))
-	for _, row := range rows {
-		if member, ok := row["member"].(string); ok {
-			members = append(members, member)
-		}
-	}
-
-	return members, nil
+	return queryColumn[string]("member", query, args...)
 }
 
 // Cursor management functions
@@ -462,38 +437,14 @@ func getReadWorkerCount() int {
 	return 1
 }
 
-// fetchBucketMembersWithLimit fetches all members from a single bucket in
-// chunks, counting issued queries into the shared counter.
+// fetchBucketMembersWithLimit fetches up to limit members of a single bucket in
+// one query, counted into the shared counter. The driver pages large results.
 func fetchBucketMembersWithLimit(tenantId string, tagId string, bucketId int, lastMember string, limit int, queries *atomic.Int64) ([]string, error) {
-	collected := make([]string, 0)
-
-	for {
-		remainingCapacity := limit - len(collected)
-		if remainingCapacity <= 0 {
-			break
-		}
-
-		chunkLimit := min(MemberFetchChunkSize, remainingCapacity)
-		queries.Add(1)
-		chunk, err := getMembersFromBucket(tenantId, tagId, bucketId, lastMember, chunkLimit)
-		if err != nil {
-			return collected, err
-		}
-
-		if len(chunk) == 0 {
-			break
-		}
-
-		collected = append(collected, chunk...)
-
-		if len(chunk) < chunkLimit {
-			break
-		}
-
-		lastMember = chunk[len(chunk)-1]
+	if limit <= 0 {
+		return nil, nil
 	}
-
-	return collected, nil
+	queries.Add(1)
+	return getMembersFromBucket(tenantId, tagId, bucketId, lastMember, limit)
 }
 
 // bucketWorkItem represents a single bucket fetch task
