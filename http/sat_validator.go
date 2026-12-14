@@ -37,7 +37,6 @@ type Claims struct {
 	NotBefore        int64            `json:"nbf,omitempty"`
 	Version          string           `json:"version,omitempty"`
 	Subject          string           `json:"sub,omitempty"`
-	Audience         []string         `json:"aud,omitempty"`
 	Capabilities     []string         `json:"capabilities,omitempty"`
 	AllowedResources AllowedResources `json:"allowedResources"`
 }
