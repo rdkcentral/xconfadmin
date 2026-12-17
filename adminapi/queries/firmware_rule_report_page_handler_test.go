@@ -1,15 +1,19 @@
 package queries
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
+	"github.com/360EntSecGroup-Skylar/excelize"
 	xshared "github.com/rdkcentral/xconfadmin/shared"
 	"github.com/rdkcentral/xconfwebconfig/db"
 	xwhttp "github.com/rdkcentral/xconfwebconfig/http"
 	"github.com/rdkcentral/xconfwebconfig/shared"
+	xestb "github.com/rdkcentral/xconfwebconfig/shared/estbfirmware"
 	corefw "github.com/rdkcentral/xconfwebconfig/shared/firmware"
 	"github.com/stretchr/testify/assert"
 )
@@ -91,6 +95,52 @@ func TestFilterReportPageRulesByApplicationType(t *testing.T) {
 
 	assert.Len(t, filterReportPageRulesByApplicationType(rules, "rdkcloud"), 1)
 	assert.Len(t, filterReportPageRulesByApplicationType(rules, shared.ALL), 2)
+}
+
+func TestPostFirmwareRuleReportPageHandlerFiltersPersistedRules(t *testing.T) {
+	xshared.DeleteAllEntities(t)
+	stbMAC := "AA:BB:CC:DD:EE:01"
+	rdkcloudMAC := "AA:BB:CC:DD:EE:02"
+	logTime := time.Now()
+	logTimeText := logTime.UTC().Format("01/02/2006 15:04:05")
+	stbRule := createTestFirmwareRuleWithMAC("report-stb", "Report STB", "stb", stbMAC)
+	rdkcloudRule := createTestFirmwareRuleWithMAC("report-rdkcloud", "Report RDKCloud", "rdkcloud", rdkcloudMAC)
+	xshared.SetOneInDao(db.TABLE_FIRMWARE_RULES, stbRule.ID, stbRule)
+	xshared.SetOneInDao(db.TABLE_FIRMWARE_RULES, rdkcloudRule.ID, rdkcloudRule)
+	assert.NoError(t, xestb.SetLastConfigLog(db.GetDefaultTenantId(), stbMAC, &xestb.ConfigChangeLog{
+		Input: &xestb.ConvertedContext{EstbMac: stbMAC, RawTime: logTimeText, RawTimeZone: "UTC"},
+	}))
+	assert.NoError(t, xestb.SetLastConfigLog(db.GetDefaultTenantId(), rdkcloudMAC, &xestb.ConfigChangeLog{
+		Input: &xestb.ConvertedContext{EstbMac: rdkcloudMAC, RawTime: logTimeText, RawTimeZone: "UTC"},
+	}))
+
+	requestReport := func(applicationType string, ids []string) [][]string {
+		body, err := json.Marshal(ids)
+		assert.NoError(t, err)
+		recorder := httptest.NewRecorder()
+		xw := xwhttp.NewXResponseWriter(recorder)
+		xw.SetBody(string(body))
+		req := httptest.NewRequest(http.MethodPost, "/xconfAdminService/reportpage?applicationType="+applicationType, nil)
+		req.AddCookie(&http.Cookie{Name: "applicationType", Value: applicationType})
+		PostFirmwareRuleReportPageHandler(xw, req)
+		assert.Equal(t, http.StatusOK, recorder.Code)
+		workbook, err := excelize.OpenReader(bytes.NewReader(recorder.Body.Bytes()))
+		assert.NoError(t, err)
+		return workbook.GetRows("Sheet1")
+	}
+
+	foreignOnlyRows := requestReport("stb", []string{rdkcloudRule.ID})
+	assert.Len(t, foreignOnlyRows, 1, "foreign rule must not contribute a data row")
+
+	mixedRows := requestReport("stb", []string{stbRule.ID, rdkcloudRule.ID})
+	assert.Len(t, mixedRows, 2, "mixed report must contain only the authorized rule row")
+	assert.Contains(t, mixedRows[1], stbMAC)
+	assert.NotContains(t, mixedRows[1], rdkcloudMAC)
+
+	rdkcloudRows := requestReport("rdkcloud", []string{stbRule.ID, rdkcloudRule.ID})
+	assert.Len(t, rdkcloudRows, 2, "rdkcloud report must contain only the authorized rule row")
+	assert.Contains(t, rdkcloudRows[1], rdkcloudMAC)
+	assert.NotContains(t, rdkcloudRows[1], stbMAC)
 }
 
 func TestPostFirmwareRuleReportPageHandler_SuccessEmptyRules(t *testing.T) {
