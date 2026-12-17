@@ -34,7 +34,7 @@ import (
 )
 
 func PostFirmwareRuleReportPageHandler(w http.ResponseWriter, r *http.Request) {
-	_, err := auth.CanRead(r, auth.FIRMWARE_ENTITY)
+	applicationType, err := auth.CanRead(r, auth.FIRMWARE_ENTITY)
 	if err != nil {
 		xhttp.AdminError(w, err)
 		return
@@ -58,6 +58,7 @@ func PostFirmwareRuleReportPageHandler(w http.ResponseWriter, r *http.Request) {
 
 	tenantId := xhttp.GetTenantId(r)
 	macRules, _ := db.GetSimpleDao().GetAllByKeys(tenantId, db.TABLE_FIRMWARE_RULES, macRuleIds)
+	macRules = filterReportPageRulesByApplicationType(macRules, applicationType)
 	macIds := getMacAddresses(tenantId, macRules)
 	reportBytes, err := doReport(tenantId, macIds)
 	if err != nil {
@@ -70,6 +71,21 @@ func PostFirmwareRuleReportPageHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	xwhttp.WriteXconfResponseWithHeaders(w, header, http.StatusOK, nil)
+}
+
+func filterReportPageRulesByApplicationType(rules []interface{}, applicationType string) []interface{} {
+	if applicationType == shared.ALL {
+		return rules
+	}
+
+	filtered := make([]interface{}, 0, len(rules))
+	for _, item := range rules {
+		rule, ok := item.(*corefw.FirmwareRule)
+		if ok && rule.ApplicationType == applicationType {
+			filtered = append(filtered, item)
+		}
+	}
+	return filtered
 }
 
 func getMacAddresses(tenantId string, macRuleIds []interface{}) []string {

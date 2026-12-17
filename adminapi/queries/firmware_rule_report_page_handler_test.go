@@ -6,10 +6,10 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	xshared "github.com/rdkcentral/xconfadmin/shared"
 	"github.com/rdkcentral/xconfwebconfig/db"
 	xwhttp "github.com/rdkcentral/xconfwebconfig/http"
 	"github.com/rdkcentral/xconfwebconfig/shared"
-	xshared "github.com/rdkcentral/xconfadmin/shared"
 	corefw "github.com/rdkcentral/xconfwebconfig/shared/firmware"
 	"github.com/stretchr/testify/assert"
 )
@@ -78,6 +78,19 @@ func TestGetMacAddresses(t *testing.T) {
 
 	macs := getMacAddresses(db.GetDefaultTenantId(), []interface{}{fr})
 	assert.Len(t, macs, 3)
+}
+
+func TestFilterReportPageRulesByApplicationType(t *testing.T) {
+	stbRule := &corefw.FirmwareRule{ApplicationType: "stb"}
+	rdkcloudRule := &corefw.FirmwareRule{ApplicationType: "rdkcloud"}
+	rules := []interface{}{stbRule, rdkcloudRule}
+
+	filtered := filterReportPageRulesByApplicationType(rules, "stb")
+	assert.Len(t, filtered, 1)
+	assert.Same(t, stbRule, filtered[0])
+
+	assert.Len(t, filterReportPageRulesByApplicationType(rules, "rdkcloud"), 1)
+	assert.Len(t, filterReportPageRulesByApplicationType(rules, shared.ALL), 2)
 }
 
 func TestPostFirmwareRuleReportPageHandler_SuccessEmptyRules(t *testing.T) {
