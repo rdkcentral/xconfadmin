@@ -229,7 +229,8 @@ func TestGetMembersPaginated_FullWalkReturnsEachMemberOnce(t *testing.T) {
 }
 
 // What one page costs on a tag of 1,000 buckets with 2,400 members each.
-// Rows are member rows fetched; queries include the bucket listing.
+// Rows are member rows fetched. Each bucket read takes one query, whatever
+// the page size.
 func TestGetMembersPaginated_PageCost(t *testing.T) {
 	const perBucket = 2400
 	cases := []struct {
@@ -239,29 +240,28 @@ func TestGetMembersPaginated_PageCost(t *testing.T) {
 		first      int // position of the page's first member in the tag
 		rows       int
 		buckets    int
-		queries    int
 		nextCursor string
 	}{
 		{"first page", 500, "",
-			0, 501, 1, 2, generateBucketedCursor(0, "b000-m00499")},
+			0, 501, 1, generateBucketedCursor(0, "b000-m00499")},
 		{"cursor leaves one member in its bucket", 500, generateBucketedCursor(0, "b000-m02398"),
-			2399, 501, 2, 3, generateBucketedCursor(1, "b001-m00498")},
+			2399, 501, 2, generateBucketedCursor(1, "b001-m00498")},
 		{"cursor bucket has nothing left", 500, generateBucketedCursor(0, "b000-m02399"),
-			2400, 501, 2, 3, generateBucketedCursor(1, "b001-m00499")},
+			2400, 501, 2, generateBucketedCursor(1, "b001-m00499")},
 		{"cursor bucket holds exactly the page", 500, generateBucketedCursor(0, "b000-m01899"),
-			1900, 500, 1, 2, generateBucketedCursor(1, "")},
+			1900, 500, 1, generateBucketedCursor(1, "")},
 		{"cursor at a bucket start", 500, generateBucketedCursor(1, ""),
-			2400, 501, 1, 2, generateBucketedCursor(1, "b001-m00499")},
+			2400, 501, 1, generateBucketedCursor(1, "b001-m00499")},
 		{"page is exactly one bucket", perBucket, "",
-			0, 2400, 1, 4, generateBucketedCursor(1, "")},
-		{"page crosses a fetch chunk", 1500, "",
-			0, 1501, 1, 3, generateBucketedCursor(0, "b000-m01499")},
-		{"cursor read crosses a fetch chunk", 1500, generateBucketedCursor(0, "b000-m00499"),
-			500, 1501, 1, 3, generateBucketedCursor(0, "b000-m01999")},
-		{"page crosses buckets and fetch chunks", 5000, "",
-			0, 5001, 3, 8, generateBucketedCursor(2, "b002-m00199")},
+			0, 2400, 1, generateBucketedCursor(1, "")},
+		{"large page inside one bucket", 1500, "",
+			0, 1501, 1, generateBucketedCursor(0, "b000-m01499")},
+		{"large page from a cursor inside one bucket", 1500, generateBucketedCursor(0, "b000-m00499"),
+			500, 1501, 1, generateBucketedCursor(0, "b000-m01999")},
+		{"page crosses buckets", 5000, "",
+			0, 5001, 3, generateBucketedCursor(2, "b002-m00199")},
 		{"large page from a nearly read bucket", 10000, generateBucketedCursor(0, "b000-m02398"),
-			2399, 10001, 6, 15, generateBucketedCursor(5, "b005-m00398")},
+			2399, 10001, 6, generateBucketedCursor(5, "b005-m00398")},
 	}
 
 	for _, tc := range cases {
@@ -278,7 +278,7 @@ func TestGetMembersPaginated_PageCost(t *testing.T) {
 			queries, bucketsRead := store.readCount()
 			assert.Equal(t, tc.rows, store.rowsRead(), "member rows fetched")
 			assert.Equal(t, tc.buckets, bucketsRead, "buckets read")
-			assert.Equal(t, tc.queries, queries, "queries")
+			assert.Equal(t, tc.buckets+1, queries, "one query per bucket plus the bucket listing")
 			assert.Equal(t, queries, stats.Queries)
 		})
 	}
@@ -397,14 +397,16 @@ func TestNonPaginatedReads_KeepTheResponseCap(t *testing.T) {
 			store := uniformTagStore(BucketCount, 200)
 			store.install(t)
 
-			members, truncated, _, err := read(db.GetDefaultTenantId(), "some-tag")
+			members, truncated, stats, err := read(db.GetDefaultTenantId(), "some-tag")
 			assert.NoError(t, err)
 			assert.True(t, truncated)
 			assert.Equal(t, store.expected()[:MaxMembersInTagResponse], members)
 
-			_, bucketsRead := store.readCount()
+			queries, bucketsRead := store.readCount()
 			assert.Equal(t, MaxMembersInTagResponse/200, bucketsRead)
 			assert.LessOrEqual(t, store.rowsRead(), MaxMembersInTagResponse+1)
+			assert.Equal(t, bucketsRead+1, queries, "one query per bucket plus the bucket listing")
+			assert.Equal(t, queries, stats.Queries)
 		})
 
 		t.Run(name+" under the cap", func(t *testing.T) {
