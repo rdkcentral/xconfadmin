@@ -271,6 +271,10 @@ func PutFeatureHandler(w http.ResponseWriter, r *http.Request) {
 		xhttp.WriteAdminErrorResponse(w, http.StatusBadRequest, fmt.Sprintf("Entity with id: %s does not exist", feature.ID))
 		return
 	}
+	if feature.ApplicationType != applicationType {
+		xhttp.WriteAdminErrorResponse(w, http.StatusConflict, fmt.Sprintf("Entity with id: %s applicationType doesn't match", feature.ID))
+		return
+	}
 	isValid, errorMsg := xrfc.IsValidFeature(tenantId, feature)
 	if !isValid {
 		xhttp.WriteAdminErrorResponse(w, http.StatusBadRequest, errorMsg)
