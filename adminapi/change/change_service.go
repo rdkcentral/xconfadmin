@@ -152,6 +152,18 @@ func beforeDelete(tenantId string, id string) error {
 	return nil
 }
 
+func validateChangeApplicationType(r *http.Request, applicationType string) error {
+	writeApplication, err := auth.CanWrite(r, auth.CHANGE_ENTITY)
+	if err != nil {
+		return err
+	}
+	if !xshared.ApplicationTypeEquals(writeApplication, applicationType) {
+		return xwcommon.NewRemoteErrorAS(http.StatusBadRequest,
+			fmt.Sprintf("Current ApplicationType %s doesn't match with entity's ApplicationType: %s", writeApplication, applicationType))
+	}
+	return nil
+}
+
 func CreateApprovedChange(r *http.Request, change *xwchange.Change) (*xwchange.ApprovedChange, error) {
 	err := beforeSavingApprovedChange(r, change)
 	if err != nil {
@@ -174,6 +186,9 @@ func Revert(r *http.Request, approvedId string) error {
 	approvedChange := xchange.GetOneApprovedChange(tenantId, approvedId)
 	if approvedChange == nil {
 		return xwcommon.NewRemoteErrorAS(http.StatusNotFound, "ApprovedChange with "+approvedId+" id does not exist")
+	}
+	if err := validateChangeApplicationType(r, approvedChange.ApplicationType); err != nil {
+		return err
 	}
 	if xwchange.Delete == approvedChange.Operation {
 		revertDelete(r, approvedId, approvedChange)
@@ -208,6 +223,13 @@ func revertCreateOrUpdateChange(r *http.Request, changeId string, entityId strin
 
 func CancelChange(r *http.Request, changeId string) error {
 	tenantId := xhttp.GetTenantId(r)
+	change := xchange.GetOneChange(tenantId, changeId)
+	if change == nil {
+		return xwcommon.NewRemoteErrorAS(http.StatusNotFound, "Change with "+changeId+" id does not exist")
+	}
+	if err := validateChangeApplicationType(r, change.ApplicationType); err != nil {
+		return err
+	}
 	canceledChange, err := Delete(tenantId, changeId)
 	if err != nil {
 		return err
@@ -295,6 +317,9 @@ func Approve(r *http.Request, id string) (*xwchange.ApprovedChange, error) {
 	if change == nil {
 		return nil, xwcommon.NewRemoteErrorAS(http.StatusNotFound, "Change with "+id+" id does not exist")
 	}
+	if err := validateChangeApplicationType(r, change.ApplicationType); err != nil {
+		return nil, err
+	}
 
 	var err error
 	var approvedChange *xwchange.ApprovedChange
@@ -342,6 +367,10 @@ func ApproveChanges(r *http.Request, changeIds *[]string) (map[string]string, er
 	mergedUpdateChangesByEntityId := make(map[string]*logupload.PermanentTelemetryProfile)
 	entityToByCancelChange := []string{}
 	for _, change := range changesToApprove {
+		if err := validateChangeApplicationType(r, change.ApplicationType); err != nil {
+			logAndCollectChangeException(change, err, errorMessages)
+			continue
+		}
 		var err error
 		switch {
 		case xwchange.Create == change.Operation:
@@ -387,9 +416,16 @@ func SaveToApprovedAndCleanUpChange(r *http.Request, change *xwchange.Change) (*
 
 func CancelApprovedChangesByEntityId(r *http.Request, entityIdsToByCancelChanges []string, changeIdsToBeExcluded []string) error {
 	tenantId := xhttp.GetTenantId(r)
+	writeApplication, err := auth.CanWrite(r, auth.CHANGE_ENTITY)
+	if err != nil {
+		return err
+	}
 	for _, entityId := range entityIdsToByCancelChanges {
 		changes := GetChangesByEntityId(tenantId, entityId)
 		for _, changeByEntityId := range changes {
+			if !xshared.ApplicationTypeEquals(writeApplication, changeByEntityId.ApplicationType) {
+				continue
+			}
 			if !xutil.StringSliceContains(changeIdsToBeExcluded, changeByEntityId.ID) {
 				_, err := Delete(tenantId, changeByEntityId.ID)
 				if err != nil {

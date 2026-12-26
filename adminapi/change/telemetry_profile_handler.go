@@ -32,6 +32,7 @@ import (
 	xwcommon "github.com/rdkcentral/xconfwebconfig/common"
 
 	xcommon "github.com/rdkcentral/xconfadmin/common"
+	xshared "github.com/rdkcentral/xconfadmin/shared"
 	xlogupload "github.com/rdkcentral/xconfadmin/shared/logupload"
 
 	xwlogupload "github.com/rdkcentral/xconfwebconfig/shared/logupload"
@@ -445,7 +446,7 @@ func PostTelemetryProfileFilteredHandler(w http.ResponseWriter, r *http.Request)
 }
 
 func AddTelemetryProfileEntryHandler(w http.ResponseWriter, r *http.Request) {
-	_, err := auth.CanWrite(r, auth.TELEMETRY_ENTITY)
+	applicationType, err := auth.CanWrite(r, auth.TELEMETRY_ENTITY)
 	if err != nil {
 		xhttp.AdminError(w, err)
 		return
@@ -480,6 +481,10 @@ func AddTelemetryProfileEntryHandler(w http.ResponseWriter, r *http.Request) {
 	tenantId := xhttp.GetTenantId(r)
 	profile := xwlogupload.GetOnePermanentTelemetryProfile(tenantId, id)
 	if profile == nil {
+		xhttp.AdminError(w, xwcommon.NewRemoteErrorAS(http.StatusNotFound, fmt.Sprintf("Entity with id: %s does not exist", id)))
+		return
+	}
+	if !xshared.ApplicationTypeEquals(applicationType, profile.ApplicationType) {
 		xhttp.AdminError(w, xwcommon.NewRemoteErrorAS(http.StatusNotFound, fmt.Sprintf("Entity with id: %s does not exist", id)))
 		return
 	}
@@ -508,7 +513,7 @@ func AddTelemetryProfileEntryHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func AddTelemetryProfileEntryChangeHandler(w http.ResponseWriter, r *http.Request) {
-	_, err := auth.CanWrite(r, auth.TELEMETRY_ENTITY)
+	applicationType, err := auth.CanWrite(r, auth.TELEMETRY_ENTITY)
 	if err != nil {
 		xhttp.AdminError(w, err)
 		return
@@ -546,6 +551,10 @@ func AddTelemetryProfileEntryChangeHandler(w http.ResponseWriter, r *http.Reques
 		xhttp.AdminError(w, xwcommon.NewRemoteErrorAS(http.StatusNotFound, fmt.Sprintf("Entity with id: %s does not exist", id)))
 		return
 	}
+	if !xshared.ApplicationTypeEquals(applicationType, profile.ApplicationType) {
+		xhttp.AdminError(w, xwcommon.NewRemoteErrorAS(http.StatusNotFound, fmt.Sprintf("Entity with id: %s does not exist", id)))
+		return
+	}
 	profile, _ = profile.Clone()
 	updatedTelemetryEntries := profile.TelemetryProfile
 	for _, telemetryElement := range telemetryElements {
@@ -571,7 +580,7 @@ func AddTelemetryProfileEntryChangeHandler(w http.ResponseWriter, r *http.Reques
 }
 
 func RemoveTelemetryProfileEntryHandler(w http.ResponseWriter, r *http.Request) {
-	_, err := auth.CanWrite(r, auth.TELEMETRY_ENTITY)
+	applicationType, err := auth.CanWrite(r, auth.TELEMETRY_ENTITY)
 	if err != nil {
 		xhttp.AdminError(w, err)
 		return
@@ -606,6 +615,10 @@ func RemoveTelemetryProfileEntryHandler(w http.ResponseWriter, r *http.Request) 
 	tenantId := xhttp.GetTenantId(r)
 	profile := xwlogupload.GetOnePermanentTelemetryProfile(tenantId, id)
 	if profile == nil {
+		xhttp.AdminError(w, xwcommon.NewRemoteErrorAS(http.StatusNotFound, fmt.Sprintf("Entity with id: %s does not exist", id)))
+		return
+	}
+	if !xshared.ApplicationTypeEquals(applicationType, profile.ApplicationType) {
 		xhttp.AdminError(w, xwcommon.NewRemoteErrorAS(http.StatusNotFound, fmt.Sprintf("Entity with id: %s does not exist", id)))
 		return
 	}
@@ -635,7 +648,7 @@ func RemoveTelemetryProfileEntryHandler(w http.ResponseWriter, r *http.Request) 
 }
 
 func RemoveTelemetryProfileEntryChangeHandler(w http.ResponseWriter, r *http.Request) {
-	_, err := auth.CanWrite(r, auth.TELEMETRY_ENTITY)
+	applicationType, err := auth.CanWrite(r, auth.TELEMETRY_ENTITY)
 	if err != nil {
 		xhttp.AdminError(w, err)
 		return
@@ -670,6 +683,10 @@ func RemoveTelemetryProfileEntryChangeHandler(w http.ResponseWriter, r *http.Req
 	tenantId := xhttp.GetTenantId(r)
 	profile := xwlogupload.GetOnePermanentTelemetryProfile(tenantId, id)
 	if profile == nil {
+		xhttp.AdminError(w, xwcommon.NewRemoteErrorAS(http.StatusNotFound, fmt.Sprintf("Entity with id: %s does not exist", id)))
+		return
+	}
+	if !xshared.ApplicationTypeEquals(applicationType, profile.ApplicationType) {
 		xhttp.AdminError(w, xwcommon.NewRemoteErrorAS(http.StatusNotFound, fmt.Sprintf("Entity with id: %s does not exist", id)))
 		return
 	}

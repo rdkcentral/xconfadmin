@@ -1012,3 +1012,25 @@ func TestAddTelemetryProfileEntryHandler_ProfileNotFound(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, rr.Code)
 	assert.Contains(t, rr.Body.String(), "does not exist")
 }
+
+func TestTelemetryProfileEntryHandlersRejectMismatchedApplicationType(t *testing.T) {
+	profile := newSampleProfile("crossAppEntryProfile")
+	profile.ID = "cross-app-entry-profile"
+	profile.ApplicationType = "rdkcloud"
+	assert.NoError(t, xlogupload.SetOnePermanentTelemetryProfile(db.GetDefaultTenantId(), profile.ID, profile))
+	defer xlogupload.DeletePermanentTelemetryProfile(db.GetDefaultTenantId(), profile.ID)
+
+	entry := corelogupload.TelemetryElement{Header: "H", Content: "C", Type: "T", PollingFrequency: "60"}
+	body, _ := json.Marshal([]corelogupload.TelemetryElement{entry})
+
+	r := httptest.NewRequest(http.MethodPut, "/xconfAdminService/telemetry/profile/entry/add/"+profile.ID+"?applicationType=stb", bytes.NewReader(body))
+	rr := xshared.ExecuteRequest(r, chgRouter)
+	assert.Equal(t, http.StatusNotFound, rr.Code)
+
+	r = httptest.NewRequest(http.MethodPut, "/xconfAdminService/telemetry/profile/entry/remove/"+profile.ID+"?applicationType=stb", bytes.NewReader(body))
+	rr = xshared.ExecuteRequest(r, chgRouter)
+	assert.Equal(t, http.StatusNotFound, rr.Code)
+
+	stored := xlogupload.GetOnePermanentTelemetryProfile(db.GetDefaultTenantId(), profile.ID)
+	assert.Len(t, stored.TelemetryProfile, 1)
+}
