@@ -30,21 +30,18 @@ const (
 	MaxBatchSizeV2          = 5000
 	MaxWorkersV2            = 100
 	MaxMembersInTagResponse = 100000 // Max members returned in GetTagById
-	MemberFetchChunkSize    = 1000   // Chunk size for memory-safe pagination
 
 	QueryAddMemberBucketed       = `INSERT INTO tag_members_bucketed (tenant_id, tag_id, bucket_id, member, updated) VALUES (?, ?, ?, ?, ?)`
 	QueryRemoveMemberBucketed    = `DELETE FROM tag_members_bucketed WHERE tenant_id = ? AND tag_id = ? AND bucket_id = ? AND member = ?`
 	QueryGetMembersByBucket      = `SELECT member FROM tag_members_bucketed WHERE tenant_id = ? AND tag_id = ? AND bucket_id = ? AND member > ? LIMIT ?`
-	QueryGetMembersCountByBucket = `SELECT count(*) FROM tag_members_bucketed WHERE tenant_id = ? AND tag_id = ? AND bucket_id = ?`
 	QueryGetMembersByBucketFirst = `SELECT member FROM tag_members_bucketed WHERE tenant_id = ? AND tag_id = ? AND bucket_id = ? LIMIT ?`
 
 	QueryGetPopulatedBuckets  = `SELECT bucket_id FROM tag_member_metadata WHERE tenant_id = ? AND shard_id = ? AND tag_id = ?`
+	QueryGetOneBucket         = `SELECT bucket_id FROM tag_member_metadata WHERE tenant_id = ? AND shard_id = ? AND tag_id = ? LIMIT 1`
 	QueryAddBucketMetadata    = `INSERT INTO tag_member_metadata (tenant_id, shard_id, tag_id, bucket_id) VALUES (?, ?, ?, ?)`
 	QueryGetAllTagIdsByShard  = `SELECT tag_id FROM tag_member_metadata WHERE tenant_id = ? AND shard_id = ?`
 	QueryDeleteBucketMembers  = `DELETE FROM tag_members_bucketed WHERE tenant_id = ? AND tag_id = ? AND bucket_id = ?`
 	QueryDeleteBucketMetadata = `DELETE FROM tag_member_metadata WHERE tenant_id = ? AND shard_id = ? AND tag_id = ? AND bucket_id = ?`
-
-	CountMembersCassandraResp = "count"
 
 	InvalidCursorErrorMsg = "invalid pagination cursor"
 )
@@ -99,17 +96,18 @@ func AddMembers(tenantId string, tagId string, members []string) (int, int, erro
 	updated := time.Now()
 	shardId := strconv.Itoa(ds.GetShardId(tagId))
 	agg := &errorAggregator{}
-	successCount := 0
+	var stored atomic.Int64
 
-	for bucketId, bucketMembers := range bucketGroups {
+	forEachBucket(bucketGroups, getWriteWorkerCount(), func(bucketId int, bucketMembers []string) {
 		if err := addMembersToBucket(tenantId, shardId, tagId, bucketId, bucketMembers, updated); err != nil {
 			agg.add(fmt.Errorf("bucket %d: %w", bucketId, err))
-		} else {
-			successCount += len(bucketMembers)
-			log.Debugf("Successfully added %d members to bucket %d for tag %s",
-				len(bucketMembers), bucketId, tagId)
+			return
 		}
-	}
+		stored.Add(int64(len(bucketMembers)))
+		log.Debugf("Successfully added %d members to bucket %d for tag %s",
+			len(bucketMembers), bucketId, tagId)
+	})
+	successCount := int(stored.Load())
 
 	// One aggregate ERROR line per call — a batch can spread over up to 1000
 	// buckets, and a Cassandra outage must not emit one error line per bucket.
@@ -157,25 +155,25 @@ func RemoveMembers(tenantId string, tagId string, members []string) (int, int, e
 
 	shardId := strconv.Itoa(ds.GetShardId(tagId))
 	agg := &errorAggregator{}
-	successCount := 0
+	var removed atomic.Int64
 
-	for bucketId, bucketMembers := range bucketGroups {
+	forEachBucket(bucketGroups, getWriteWorkerCount(), func(bucketId int, bucketMembers []string) {
 		if err := removeMembersFromBucket(tenantId, tagId, bucketId, bucketMembers); err != nil {
 			agg.add(fmt.Errorf("bucket %d: %w", bucketId, err))
 			// The delete failed, so the bucket cannot have become empty —
 			// skip the metadata cleanup check
-			continue
+			return
 		}
-		successCount += len(bucketMembers)
+		removed.Add(int64(len(bucketMembers)))
 		log.Debugf("Successfully removed %d members from bucket %d for tag %s",
 			len(bucketMembers), bucketId, tagId)
 		// Clean up bucket metadata if bucket is now empty
-		membersCount, err := getMembersCountOfBucket(tenantId, tagId, bucketId)
+		empty, err := isBucketEmpty(tenantId, tagId, bucketId)
 		if err != nil {
-			log.Warnf("Failed to check bucket %d count for tag %s: %v (skipping cleanup)", bucketId, tagId, err)
-			continue
+			log.Warnf("Failed to check bucket %d for tag %s: %v (skipping cleanup)", bucketId, tagId, err)
+			return
 		}
-		if membersCount == 0 {
+		if empty {
 			err = ds.GetSimpleDao().Modify(QueryDeleteBucketMetadata, tenantId, shardId, tagId, strconv.Itoa(bucketId))
 			if err != nil {
 				log.Warnf("Failed to delete empty bucket %d metadata for tag %s: %v", bucketId, tagId, err)
@@ -183,7 +181,8 @@ func RemoveMembers(tenantId string, tagId string, members []string) (int, int, e
 				log.Debugf("Deleted empty bucket %d metadata for tag %s", bucketId, tagId)
 			}
 		}
-	}
+	})
+	successCount := int(removed.Load())
 
 	// One aggregate ERROR line per call — see AddMembers.
 	if failedBuckets, firstError := agg.summary(); failedBuckets > 0 {
@@ -196,25 +195,43 @@ func RemoveMembers(tenantId string, tagId string, members []string) (int, int, e
 	return successCount, len(bucketGroups), nil
 }
 
-func getMembersCountOfBucket(tenantId string, tagId string, bucketId int) (int, error) {
-	rows, err := queryRows(QueryGetMembersCountByBucket, tenantId, tagId, strconv.Itoa(bucketId))
+// forEachBucket runs fn once per bucket on up to workers goroutines and waits
+// for all of them. One bucket is handled by one goroutine.
+func forEachBucket(bucketGroups map[int][]string, workers int, fn func(bucketId int, members []string)) {
+	bucketIds := make(chan int, len(bucketGroups))
+	for bucketId := range bucketGroups {
+		bucketIds <- bucketId
+	}
+	close(bucketIds)
+
+	numWorkers := max(1, min(workers, len(bucketGroups)))
+	var wg sync.WaitGroup
+	for w := 0; w < numWorkers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for bucketId := range bucketIds {
+				fn(bucketId, bucketGroups[bucketId])
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+// getWriteWorkerCount is the read worker count, so a bulk write queues for
+// Cassandra on equal terms with one read.
+func getWriteWorkerCount() int {
+	return getReadWorkerCount()
+}
+
+// isBucketEmpty reads at most one member, so its cost does not grow with the
+// bucket.
+func isBucketEmpty(tenantId string, tagId string, bucketId int) (bool, error) {
+	members, err := getMembersFromBucket(tenantId, tagId, bucketId, "", 1)
 	if err != nil {
-		return 0, err
+		return false, err
 	}
-	if len(rows) == 0 {
-		return 0, nil
-	}
-	countVal, exists := rows[0][CountMembersCassandraResp]
-	if !exists || countVal == nil {
-		log.Errorf("Count result missing for bucket %d, tag %s", bucketId, tagId)
-		return 0, fmt.Errorf("count result missing")
-	}
-	count, ok := countVal.(int64)
-	if !ok {
-		log.Errorf("Failed to parse count for bucket %d, tag %s: unexpected type %T", bucketId, tagId, countVal)
-		return 0, fmt.Errorf("failed to parse count result")
-	}
-	return int(count), nil
+	return len(members) == 0, nil
 }
 
 func removeMembersFromBucket(tenantId string, tagId string, bucketId int, members []string) error {
@@ -229,19 +246,17 @@ func removeMembersFromBucket(tenantId string, tagId string, bucketId int, member
 
 func getPopulatedBuckets(tenantId string, tagId string) ([]int, error) {
 	shardId := strconv.Itoa(ds.GetShardId(tagId))
-	rows, err := queryRows(QueryGetPopulatedBuckets, tenantId, shardId, tagId)
+	return queryColumn[int]("bucket_id", QueryGetPopulatedBuckets, tenantId, shardId, tagId)
+}
+
+// tagExists reads at most one row, so its cost does not grow with the tag.
+func tagExists(tenantId string, tagId string) (bool, error) {
+	shardId := strconv.Itoa(ds.GetShardId(tagId))
+	buckets, err := queryColumn[int]("bucket_id", QueryGetOneBucket, tenantId, shardId, tagId)
 	if err != nil {
-		return nil, err
+		return false, err
 	}
-
-	buckets := make([]int, 0, len(rows))
-	for _, row := range rows {
-		if bucketId, ok := row["bucket_id"].(int); ok {
-			buckets = append(buckets, bucketId)
-		}
-	}
-
-	return buckets, nil
+	return len(buckets) > 0, nil
 }
 
 // GetMembersPaginated returns one page of members plus the Cassandra cost of
@@ -275,8 +290,6 @@ func GetMembersPaginated(tenantId string, tagId string, limit int, cursor string
 	}
 	stats.Buckets = len(populatedBuckets)
 
-	var allMembers []string
-
 	// Find the first populated bucket at or after the cursor position. If none
 	// exists (buckets were emptied since the previous page), the enumeration is
 	// complete — do not wrap around to the beginning.
@@ -294,77 +307,101 @@ func GetMembersPaginated(tenantId string, tagId string, limit int, cursor string
 		}, stats, nil
 	}
 
-	// Build work items for remaining buckets (apply cursor's lastMember to first bucket only)
-	workers := getReadWorkerCount()
+	// The cursor's lastMember applies only to the bucket it was taken from.
 	remainingBuckets := populatedBuckets[startIndex:]
-
-	workItems := make([]bucketWorkItem, len(remainingBuckets))
-	for idx, bucketId := range remainingBuckets {
-		lm := ""
-		if idx == 0 && bucketId == state.BucketId {
-			lm = state.LastMember
-		}
-		workItems[idx] = bucketWorkItem{
-			bucketId:   bucketId,
-			lastMember: lm,
-			limit:      limit + 1,
-		}
+	startAfter := ""
+	if remainingBuckets[0] == state.BucketId {
+		startAfter = state.LastMember
 	}
 
-	orderedResults := fetchBucketsConcurrent(tenantId, tagId, workItems, workers, queries)
-	stats.Queries = int(queries.Load())
-
-	// Merge in bucket order, building cursor at the truncation point.
 	// A failed bucket fails the whole page: returning partial data would let the
 	// cursor advance past the failed bucket and silently omit its members from
 	// the enumeration. The caller retries with the same cursor instead.
-	lastProcessedBucketIndex := startIndex - 1
-	for idx, result := range orderedResults {
-		if result.err != nil {
-			return nil, stats, fmt.Errorf("failed to fetch members from bucket %d: %w", remainingBuckets[idx], result.err)
+	members, next, lastMember, err := readBucketsInOrder(
+		tenantId, tagId, remainingBuckets, startAfter, limit, getReadWorkerCount(), queries)
+	stats.Queries = int(queries.Load())
+	if err != nil {
+		return nil, stats, err
+	}
+
+	response := &PaginatedMembersResponse{
+		Data:    members,
+		HasMore: next < len(remainingBuckets),
+	}
+	if response.HasMore {
+		response.NextCursor = generateBucketedCursor(remainingBuckets[next], lastMember)
+	}
+
+	log.Debugf("Returning %d members for tag %s, hasMore: %v", len(members), tagId, response.HasMore)
+	return response, stats, nil
+}
+
+// readBucketsInOrder collects up to limit members from the buckets in order and
+// stops reading once the limit is reached. It returns the index of the first
+// bucket not fully consumed and, when the read stopped inside that bucket, the
+// last member taken from it.
+func readBucketsInOrder(tenantId string, tagId string, bucketIds []int, startAfter string, limit int, workers int, queries *atomic.Int64) ([]string, int, string, error) {
+	var members []string
+	next := 0
+	batchSize := 1
+	// Buckets read from their start to their end. The cursor's bucket is only
+	// its unread remainder, so it says nothing about bucket size.
+	wholeBuckets, wholeMembers := 0, 0
+
+	for next < len(bucketIds) && len(members) < limit {
+		remaining := limit - len(members)
+		batch := bucketIds[next:min(next+batchSize, len(bucketIds))]
+
+		// Only the first bucket is certain to be needed. The others are read
+		// ahead, so together they may fetch at most about twice the remaining
+		// capacity, however large they turn out to be.
+		workItems := make([]bucketWorkItem, len(batch))
+		for i, bucketId := range batch {
+			workItems[i] = bucketWorkItem{bucketId: bucketId, limit: remaining + 1}
+			if i > 0 {
+				workItems[i].limit = min(remaining+1, 2*remaining/(len(batch)-1)+1)
+			}
 		}
-		if len(result.members) == 0 {
-			lastProcessedBucketIndex = startIndex + idx
-			continue
+		if next == 0 {
+			workItems[0].lastMember = startAfter
 		}
 
-		currentBucketId := remainingBuckets[idx]
-		needed := limit - len(allMembers)
+		for i, result := range fetchBucketsConcurrent(tenantId, tagId, workItems, workers, queries) {
+			bucketMembers, err := result.members, result.err
+			needed := limit - len(members)
+			if fetched := len(bucketMembers); err == nil && fetched == workItems[i].limit && fetched <= needed {
+				// A capped read-ahead stopped short of what the page needs.
+				var rest []string
+				rest, err = fetchBucketMembersWithLimit(tenantId, tagId, batch[i], bucketMembers[fetched-1], needed-fetched+1, queries)
+				bucketMembers = append(bucketMembers, rest...)
+			}
+			if err != nil {
+				return nil, 0, "", fmt.Errorf("failed to fetch members from bucket %d: %w", batch[i], err)
+			}
 
-		if len(result.members) > needed {
-			allMembers = append(allMembers, result.members[:needed]...)
-			nextCursor := generateBucketedCursor(currentBucketId, result.members[needed-1])
-			log.Debugf("Returning %d members for tag %s with more data in bucket %d",
-				len(allMembers), tagId, currentBucketId)
-			return &PaginatedMembersResponse{
-				Data:       allMembers,
-				NextCursor: nextCursor,
-				HasMore:    true,
-			}, stats, nil
+			if len(bucketMembers) > needed {
+				members = append(members, bucketMembers[:needed]...)
+				return members, next + i, bucketMembers[needed-1], nil
+			}
+			members = append(members, bucketMembers...)
+			if len(members) == limit {
+				return members, next + i + 1, "", nil
+			}
+			if next+i > 0 || startAfter == "" {
+				wholeBuckets++
+				wholeMembers += len(bucketMembers)
+			}
 		}
+		next += len(batch)
 
-		allMembers = append(allMembers, result.members...)
-		lastProcessedBucketIndex = startIndex + idx
-
-		if len(allMembers) >= limit {
-			break
+		// Read ahead only the buckets expected to fit the page whole, going by
+		// the average whole bucket so far. Until one is known, read one at a time.
+		if wholeMembers > 0 {
+			batchSize = min(max((limit-len(members))*wholeBuckets/wholeMembers, 1), workers)
 		}
 	}
 
-	// Check if we have more populated buckets to process
-	hasMore := lastProcessedBucketIndex+1 < len(populatedBuckets)
-	var nextCursor string
-	if hasMore {
-		nextBucketId := populatedBuckets[lastProcessedBucketIndex+1]
-		nextCursor = generateBucketedCursor(nextBucketId, "")
-	}
-
-	log.Debugf("Returning %d members for tag %s, hasMore: %v", len(allMembers), tagId, hasMore)
-	return &PaginatedMembersResponse{
-		Data:       allMembers,
-		NextCursor: nextCursor,
-		HasMore:    hasMore,
-	}, stats, nil
+	return members, next, "", nil
 }
 
 func getMembersFromBucket(tenantId string, tagId string, bucketId int, lastMember string, limit int) ([]string, error) {
@@ -379,19 +416,7 @@ func getMembersFromBucket(tenantId string, tagId string, bucketId int, lastMembe
 		args = []string{tenantId, tagId, strconv.Itoa(bucketId), lastMember, strconv.Itoa(limit)}
 	}
 
-	rows, err := queryRows(query, args...)
-	if err != nil {
-		return nil, err
-	}
-
-	members := make([]string, 0, len(rows))
-	for _, row := range rows {
-		if member, ok := row["member"].(string); ok {
-			members = append(members, member)
-		}
-	}
-
-	return members, nil
+	return queryColumn[string]("member", query, args...)
 }
 
 // Cursor management functions
@@ -440,38 +465,14 @@ func getReadWorkerCount() int {
 	return 1
 }
 
-// fetchBucketMembersWithLimit fetches all members from a single bucket in
-// chunks, counting issued queries into the shared counter.
+// fetchBucketMembersWithLimit fetches up to limit members of a single bucket in
+// one query, counted into the shared counter. The driver pages large results.
 func fetchBucketMembersWithLimit(tenantId string, tagId string, bucketId int, lastMember string, limit int, queries *atomic.Int64) ([]string, error) {
-	collected := make([]string, 0)
-
-	for {
-		remainingCapacity := limit - len(collected)
-		if remainingCapacity <= 0 {
-			break
-		}
-
-		chunkLimit := min(MemberFetchChunkSize, remainingCapacity)
-		queries.Add(1)
-		chunk, err := getMembersFromBucket(tenantId, tagId, bucketId, lastMember, chunkLimit)
-		if err != nil {
-			return collected, err
-		}
-
-		if len(chunk) == 0 {
-			break
-		}
-
-		collected = append(collected, chunk...)
-
-		if len(chunk) < chunkLimit {
-			break
-		}
-
-		lastMember = chunk[len(chunk)-1]
+	if limit <= 0 {
+		return nil, nil
 	}
-
-	return collected, nil
+	queries.Add(1)
+	return getMembersFromBucket(tenantId, tagId, bucketId, lastMember, limit)
 }
 
 // bucketWorkItem represents a single bucket fetch task
@@ -531,50 +532,24 @@ func fetchBucketsConcurrent(tenantId string, tagId string, workItems []bucketWor
 	return orderedResults
 }
 
-// fetchMembersFromBucketsConcurrent fetches members from multiple buckets concurrently
-// and returns a merged, truncated result
+// fetchMembersFromBucketsConcurrent returns up to totalLimit members in bucket
+// order and whether the limit was reached.
+// A failed bucket fails the whole read — a partial result would silently
+// under-report the tag's membership.
 func fetchMembersFromBucketsConcurrent(tenantId string, tagId string, bucketIds []int, totalLimit int, workers int, queries *atomic.Int64) ([]string, bool, error) {
 	if len(bucketIds) == 0 {
 		return nil, false, nil
 	}
 
-	// Build work items (all with empty lastMember for fresh fetch)
-	workItems := make([]bucketWorkItem, len(bucketIds))
-	for idx, bucketId := range bucketIds {
-		workItems[idx] = bucketWorkItem{
-			bucketId:   bucketId,
-			lastMember: "",
-			limit:      totalLimit,
-		}
+	members, _, _, err := readBucketsInOrder(tenantId, tagId, bucketIds, "", totalLimit, workers, queries)
+	if err != nil {
+		return nil, false, err
+	}
+	if members == nil {
+		members = []string{}
 	}
 
-	orderedResults := fetchBucketsConcurrent(tenantId, tagId, workItems, workers, queries)
-
-	// Merge in bucket order, stop at totalLimit.
-	// A failed bucket fails the whole read — a partial result would silently
-	// under-report the tag's membership.
-	collected := make([]string, 0)
-	for idx, result := range orderedResults {
-		space := totalLimit - len(collected)
-		if space <= 0 {
-			// Response already full — errors in later buckets are irrelevant
-			return collected, true, nil
-		}
-		if result.err != nil {
-			return nil, false, fmt.Errorf("failed to fetch members from bucket %d: %w", bucketIds[idx], result.err)
-		}
-		if len(result.members) == 0 {
-			continue
-		}
-		if len(result.members) > space {
-			collected = append(collected, result.members[:space]...)
-			return collected, true, nil
-		}
-		collected = append(collected, result.members...)
-	}
-
-	wasTruncated := len(collected) >= totalLimit
-	return collected, wasTruncated, nil
+	return members, len(members) >= totalLimit, nil
 }
 
 // AddMembersWithXdas adds members to both XDAS and Cassandra (XDAS-first

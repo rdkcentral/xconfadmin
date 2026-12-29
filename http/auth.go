@@ -400,7 +400,7 @@ func getSubjectAndCapabilitiesFromSatToken(token string, verifyStageHost bool) (
 		webValidator = getWebValidator()
 		claims, err = webValidator.Validate(token)
 		if err != nil {
-			log.Error("Validation failed with staging host")
+			log.Errorf("Validation failed with staging host: %v", err)
 			return "", nil, nil, errors.New("unable to validate sat token with staging host")
 		}
 	} else {
@@ -419,7 +419,7 @@ func getSubjectAndCapabilitiesFromSatToken(token string, verifyStageHost bool) (
 		}
 		claims, err = webValidator.Validate(token)
 		if err != nil {
-			log.Error("Validation failed with prod host")
+			log.Errorf("Validation failed with prod host: %v", err)
 			return "", nil, nil, errors.New("unable to validate sat token with prod host")
 		}
 	}

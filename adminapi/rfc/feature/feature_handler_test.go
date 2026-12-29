@@ -450,6 +450,24 @@ func TestPutFeatureHandler_InvalidFeature_BlankName(t *testing.T) {
 	assert.Contains(t, rr.Body.String(), "Name is blank")
 }
 
+func TestPutFeatureHandler_RejectsApplicationTypeChange(t *testing.T) {
+	xshared.DeleteAllEntities(t)
+	featureEntity := buildFeatureEntity("stb")
+	_, err := FeaturePost(db.GetDefaultTenantId(), featureEntity.CreateFeature())
+	assert.NoError(t, err)
+
+	featureEntity.ApplicationType = "rdkcloud"
+	body, _ := json.Marshal(featureEntity)
+	r := httptest.NewRequest(http.MethodPut, "/xconfAdminService/rfc/feature?applicationType=stb", bytes.NewReader(body))
+	rr := xshared.ExecuteRequest(r, router)
+
+	assert.Equal(t, http.StatusConflict, rr.Code)
+	assert.Contains(t, rr.Body.String(), "applicationType doesn't match")
+	storedFeature := xwrfc.GetOneFeature(db.GetDefaultTenantId(), featureEntity.ID)
+	assert.NotNil(t, storedFeature)
+	assert.Equal(t, "stb", storedFeature.ApplicationType)
+}
+
 func TestPutFeatureHandler_DuplicateFeatureInstance(t *testing.T) {
 	xshared.DeleteAllEntities(t)
 	fe1 := buildFeatureEntity("stb")
@@ -486,6 +504,19 @@ func TestPostFeatureEntitiesHandler_InvalidJson(t *testing.T) {
 	xw.SetBody(string(invalidJson))
 	PostFeatureEntitiesHandler(xw, req)
 	assert.Equal(t, http.StatusBadRequest, rr.Code)
+}
+
+func TestPostFeatureEntitiesHandler_RejectsForeignApplicationType(t *testing.T) {
+	xshared.DeleteAllEntities(t)
+	featureEntity := buildFeatureEntity("rdkcloud")
+	body, _ := json.Marshal([]*xwrfc.FeatureEntity{featureEntity})
+
+	r := httptest.NewRequest(http.MethodPost, "/xconfAdminService/rfc/feature/entities?applicationType=stb", bytes.NewReader(body))
+	rr := xshared.ExecuteRequest(r, router)
+
+	assert.Equal(t, http.StatusOK, rr.Code)
+	assert.Contains(t, rr.Body.String(), "applicationType doesn't match")
+	assert.Nil(t, xwrfc.GetOneFeature(db.GetDefaultTenantId(), featureEntity.ID))
 }
 
 func TestGetFeaturesFilteredHandler_MissingPageParams(t *testing.T) {

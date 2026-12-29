@@ -28,15 +28,11 @@ func readRows(query string, params ...string) ([]map[string]interface{}, error) 
 	if !ok {
 		return ds.GetSimpleDao().Query(query, params...)
 	}
-	args := make([]interface{}, len(params))
-	for i, p := range params {
-		args[i] = p
-	}
 
 	cc.ConcurrentQueries <- true
 	defer func() { <-cc.ConcurrentQueries }()
 
-	iter := cc.Query(query, args...).Iter()
+	iter := cc.Query(query, queryArgs(params)...).Iter()
 	var rows []map[string]interface{}
 	for {
 		row := make(map[string]interface{})
@@ -49,4 +45,55 @@ func readRows(query string, params ...string) ([]map[string]interface{}, error) 
 		return nil, err
 	}
 	return rows, nil
+}
+
+// queryColumn is queryRows for a query that selects one column. Against
+// Cassandra it scans each row straight into T instead of building a map per row.
+func queryColumn[T any](column string, query string, params ...string) ([]T, error) {
+	values, err := readColumn[T](column, query, params...)
+	if err != nil {
+		// Params stay out of the log: they include device ids.
+		log.Errorf("tag store read failed: %v; query: %s", err, query)
+		return nil, errTagStoreRead
+	}
+	return values, nil
+}
+
+func readColumn[T any](column string, query string, params ...string) ([]T, error) {
+	cc, ok := ds.GetDatabaseClient().(*ds.CassandraClient)
+	if !ok {
+		rows, err := ds.GetSimpleDao().Query(query, params...)
+		if err != nil {
+			return nil, err
+		}
+		values := make([]T, 0, len(rows))
+		for _, row := range rows {
+			if value, ok := row[column].(T); ok {
+				values = append(values, value)
+			}
+		}
+		return values, nil
+	}
+
+	cc.ConcurrentQueries <- true
+	defer func() { <-cc.ConcurrentQueries }()
+
+	iter := cc.Query(query, queryArgs(params)...).Iter()
+	values := make([]T, 0, iter.NumRows())
+	var value T
+	for iter.Scan(&value) {
+		values = append(values, value)
+	}
+	if err := iter.Close(); err != nil {
+		return nil, err
+	}
+	return values, nil
+}
+
+func queryArgs(params []string) []interface{} {
+	args := make([]interface{}, len(params))
+	for i, p := range params {
+		args[i] = p
+	}
+	return args
 }

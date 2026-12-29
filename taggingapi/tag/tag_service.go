@@ -80,46 +80,78 @@ func filterTagEntriesWithValuesByPrefix(entries util.StringMap) map[string]strin
 	return result
 }
 
-// filterByTenant intersects XDAS tags with tenant-owned tags from Cassandra
+// filterByTenant keeps the XDAS tags that the tenant owns.
 func filterByTenant(tenantId string, xdasTags []string) ([]string, error) {
-	tenantTags, err := GetAllTagIds(tenantId)
+	owned, err := tenantOwnedTags(tenantId, xdasTags)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get tenant tags for filtering: %w", err)
-	}
-
-	tenantTagSet := make(map[string]bool, len(tenantTags))
-	for _, t := range tenantTags {
-		tenantTagSet[t] = true
+		return nil, err
 	}
 
 	filtered := make([]string, 0, len(xdasTags))
 	for _, tag := range xdasTags {
-		if tenantTagSet[tag] {
+		if owned[tag] {
 			filtered = append(filtered, tag)
 		}
 	}
 	return filtered, nil
 }
 
-// filterByTenantWithValues intersects XDAS tags (with values) with tenant-owned tags from Cassandra
+// filterByTenantWithValues keeps the XDAS tags (with values) that the tenant owns.
 func filterByTenantWithValues(tenantId string, xdasTags map[string]string) (map[string]string, error) {
-	tenantTags, err := GetAllTagIds(tenantId)
+	owned, err := tenantOwnedTags(tenantId, util.StringMap(xdasTags).Keys())
 	if err != nil {
-		return nil, fmt.Errorf("failed to get tenant tags for filtering: %w", err)
-	}
-
-	tenantTagSet := make(map[string]bool, len(tenantTags))
-	for _, t := range tenantTags {
-		tenantTagSet[t] = true
+		return nil, err
 	}
 
 	filtered := make(map[string]string)
 	for tag, value := range xdasTags {
-		if tenantTagSet[tag] {
+		if owned[tag] {
 			filtered[tag] = value
 		}
 	}
 	return filtered, nil
+}
+
+// tenantOwnedTags checks only the given tags, so its cost follows the number
+// of tags and not the size of the tenant.
+func tenantOwnedTags(tenantId string, tags []string) (map[string]bool, error) {
+	found := make([]bool, len(tags))
+	errs := make([]error, len(tags))
+
+	workers := make(chan struct{}, getReadWorkerCount())
+	var wg sync.WaitGroup
+	for i, tag := range tags {
+		wg.Add(1)
+		workers <- struct{}{}
+		go func() {
+			defer wg.Done()
+			defer func() { <-workers }()
+			found[i], errs[i] = tenantOwnsTag(tenantId, tag)
+		}()
+	}
+	wg.Wait()
+
+	owned := make(map[string]bool, len(tags))
+	for i, tag := range tags {
+		if errs[i] != nil {
+			return nil, fmt.Errorf("failed to get tenant tags for filtering: %w", errs[i])
+		}
+		if found[i] {
+			owned[tag] = true
+		}
+	}
+	return owned, nil
+}
+
+// tenantOwnsTag matches a tag as GetAllTagIds lists it: a stored id counts
+// with the XDAS prefix too.
+func tenantOwnsTag(tenantId string, tag string) (bool, error) {
+	if !strings.HasPrefix(tag, Prefix) {
+		if found, err := tagExists(tenantId, tag); found || err != nil {
+			return found, err
+		}
+	}
+	return tagExists(tenantId, Prefix+tag)
 }
 
 // Per-member errors go into the aggregator (count + first message) instead of

@@ -79,6 +79,22 @@ func TestClaimsValid_SuccessAndFailures(t *testing.T) {
 	}
 }
 
+func TestClaimsAcceptsAudienceAsStringOrArray(t *testing.T) {
+	for _, aud := range []string{`"client"`, `["client","admin"]`, ``} {
+		data := `{"iss":"issuer"}`
+		if aud != "" {
+			data = `{"iss":"issuer","aud":` + aud + `}`
+		}
+		var claims Claims
+		if err := json.Unmarshal([]byte(data), &claims); err != nil {
+			t.Fatalf("unmarshal %s: %v", data, err)
+		}
+		if claims.Issuer != "issuer" {
+			t.Fatalf("issuer = %q, want issuer", claims.Issuer)
+		}
+	}
+}
+
 func TestClaimsCapabilitiesAndDevices(t *testing.T) {
 	c := Claims{Capabilities: []string{"read", "write"}, AllowedResources: AllowedResources{AllowedDeviceIDs: []string{"devA"}}}
 	if !c.HasCapability("read") || c.HasCapability("admin") {

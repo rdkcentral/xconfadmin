@@ -163,6 +163,9 @@ func CreateEntity(tenantId string, feature *xwrfc.Feature, applicationType strin
 			feature.ApplicationType = applicationType
 		}
 	}
+	if feature.ApplicationType != applicationType {
+		return xwcommon.NewRemoteErrorAS(http.StatusConflict, fmt.Sprintf("Entity with id: %s applicationType doesn't match", feature.ID))
+	}
 	// TODO add call to permissionService for validateWrite
 	isValid, errorMsg := xrfc.IsValidFeature(tenantId, feature)
 	if !isValid {
