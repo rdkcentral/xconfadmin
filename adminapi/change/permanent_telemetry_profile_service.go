@@ -164,7 +164,11 @@ func beforeUpdating(r *http.Request, tenantId string, updatedProfile *logupload.
 	if existingEntity == nil {
 		return xwcommon.NewRemoteErrorAS(http.StatusNotFound, "Entity with id: "+id+" does not exist")
 	}
-	if err := auth.ValidateWrite(r, existingEntity.ApplicationType, auth.TELEMETRY_ENTITY); err != nil {
+	existingApplicationType := existingEntity.ApplicationType
+	if existingApplicationType == "" {
+		existingApplicationType = xshared.STB
+	}
+	if err := auth.ValidateWrite(r, existingApplicationType, auth.TELEMETRY_ENTITY); err != nil {
 		return xwcommon.NewRemoteErrorAS(http.StatusNotFound, "Entity with id: "+id+" does not exist")
 	}
 	if !xshared.ApplicationTypeEquals(existingEntity.ApplicationType, updatedProfile.ApplicationType) {

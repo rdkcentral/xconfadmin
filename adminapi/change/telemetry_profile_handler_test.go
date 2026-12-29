@@ -1072,3 +1072,20 @@ func TestUpdateTelemetryProfileChangeHandlerRejectsStoredApplicationTypeMismatch
 	assert.Contains(t, rr.Body.String(), "does not exist")
 	assert.Empty(t, GetChangesByEntityId(db.GetDefaultTenantId(), profile.ID))
 }
+
+func TestUpdatePermanentTelemetryProfileAllowsLegacyEmptyApplicationTypeAsSTB(t *testing.T) {
+	profile := newSampleProfile("legacyEmptyApplicationTypeProfile")
+	profile.ID = "legacy-empty-application-type-profile"
+	profile.ApplicationType = ""
+	assert.NoError(t, xlogupload.SetOnePermanentTelemetryProfile(db.GetDefaultTenantId(), profile.ID, profile))
+	defer xlogupload.DeletePermanentTelemetryProfile(db.GetDefaultTenantId(), profile.ID)
+
+	updated := *profile
+	updated.Name = "legacyEmptyApplicationTypeProfileUpdated"
+	updated.ApplicationType = "stb"
+	r := httptest.NewRequest(http.MethodPut, "/xconfAdminService/telemetry/profile?applicationType=stb", nil)
+
+	result, err := UpdatePermanentTelemetryProfile(r, db.GetDefaultTenantId(), &updated)
+	assert.NoError(t, err)
+	assert.Equal(t, "stb", result.ApplicationType)
+}
