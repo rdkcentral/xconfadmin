@@ -183,6 +183,44 @@ func TestCancelChangeHandlerWithSyntheticChange(t *testing.T) {
 	assert.Nil(t, xchange.GetOneChange(db.GetDefaultTenantId(), c.ID))
 }
 
+func TestChangeActionsRejectMismatchedApplicationType(t *testing.T) {
+	defer cleanupAllChanges()
+	defer cleanupAllApprovedChanges()
+
+	profile := createTestPermanentTelemetryProfile("cross-app-change-profile", "rdkcloud")
+	change := &xwchange.Change{
+		ID:              "cross-app-pending-change",
+		EntityID:        profile.ID,
+		EntityType:      xwchange.TelemetryProfile,
+		ApplicationType: "rdkcloud",
+		Author:          "testuser",
+		Operation:       xwchange.Create,
+		NewEntity:       profile,
+	}
+	assert.NoError(t, xchange.CreateOneChange(db.GetDefaultTenantId(), change))
+
+	request := httptest.NewRequest(http.MethodGet, "/xconfAdminService/change/approve/"+change.ID+"?applicationType=stb", nil)
+	rr := xshared.ExecuteRequest(request, chgRouter)
+	assert.Equal(t, http.StatusBadRequest, rr.Code)
+	assert.Contains(t, rr.Body.String(), "Current ApplicationType stb doesn't match with entity's ApplicationType: rdkcloud")
+	assert.NotNil(t, xchange.GetOneChange(db.GetDefaultTenantId(), change.ID))
+
+	request = httptest.NewRequest(http.MethodGet, "/xconfAdminService/change/cancel/"+change.ID+"?applicationType=stb", nil)
+	rr = xshared.ExecuteRequest(request, chgRouter)
+	assert.Equal(t, http.StatusBadRequest, rr.Code)
+	assert.Contains(t, rr.Body.String(), "Current ApplicationType stb doesn't match with entity's ApplicationType: rdkcloud")
+	assert.NotNil(t, xchange.GetOneChange(db.GetDefaultTenantId(), change.ID))
+
+	approved := xwchange.ApprovedChange(*change)
+	approved.ID = "cross-app-approved-change"
+	assert.NoError(t, xchange.SetOneApprovedChange(db.GetDefaultTenantId(), &approved))
+	request = httptest.NewRequest(http.MethodGet, "/xconfAdminService/change/revert/"+approved.ID+"?applicationType=stb", nil)
+	rr = xshared.ExecuteRequest(request, chgRouter)
+	assert.Equal(t, http.StatusBadRequest, rr.Code)
+	assert.Contains(t, rr.Body.String(), "Current ApplicationType stb doesn't match with entity's ApplicationType: rdkcloud")
+	assert.NotNil(t, xchange.GetOneApprovedChange(db.GetDefaultTenantId(), approved.ID))
+}
+
 func TestGetApprovedHandlerEmpty(t *testing.T) {
 	r := httptest.NewRequest(http.MethodGet, "/xconfAdminService/change/approved?applicationType=stb", nil)
 	rr := xshared.ExecuteRequest(r, chgRouter)
@@ -307,6 +345,7 @@ func TestRevertChangeHandler_RevertUpdateOperation(t *testing.T) {
 	// Create a copy of oldProfile for storing in the Change object
 	// This ensures the oldEntity reference doesn't get modified
 	oldProfileCopy := &logupload.PermanentTelemetryProfile{
+		Type:             logupload.PermanentTelemetryProfileConst,
 		ID:               oldProfile.ID,
 		Name:             oldProfile.Name,
 		ApplicationType:  oldProfile.ApplicationType,
@@ -326,6 +365,7 @@ func TestRevertChangeHandler_RevertUpdateOperation(t *testing.T) {
 
 	// Create modified profile with the same ID but updated values
 	newProfile := &logupload.PermanentTelemetryProfile{
+		Type:             logupload.PermanentTelemetryProfileConst,
 		ID:               oldProfile.ID,
 		Name:             "updated-name",
 		ApplicationType:  "stb",
@@ -556,6 +596,7 @@ func TestRevertChangeHandler_DuplicateRevertAttempt(t *testing.T) {
 
 func createTestPermanentTelemetryProfile(name string, applicationType string) *logupload.PermanentTelemetryProfile {
 	profile := &logupload.PermanentTelemetryProfile{
+		Type:             logupload.PermanentTelemetryProfileConst,
 		ID:               "profile-" + name,
 		Name:             name,
 		ApplicationType:  applicationType,

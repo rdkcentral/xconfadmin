@@ -152,6 +152,45 @@ func TestApproveTelemetryTwoChanges_MixedBatch(t *testing.T) {
 	assert.Equal(t, upd.Jsonconfig, logupload.GetOneTelemetryTwoProfile(db.GetDefaultTenantId(), base.ID).Jsonconfig)
 }
 
+func TestApproveTelemetryTwoChangesRejectsForeignApplicationAndPreservesSibling(t *testing.T) {
+	cleanupChangeTest()
+	defer cleanupChangeTest()
+
+	stbProfile := makeT2Profile("mixed-v2-stb")
+	stbProfile.ID = uuid.New().String()
+	foreignProfile := makeT2Profile("mixed-v2-rdkcloud")
+	foreignProfile.ID = stbProfile.ID
+	foreignProfile.ApplicationType = "rdkcloud"
+
+	stbChange := xchange.NewEmptyTelemetryTwoChange()
+	stbChange.ID = uuid.New().String()
+	stbChange.EntityID = stbProfile.ID
+	stbChange.EntityType = xchange.TelemetryTwoProfile
+	stbChange.ApplicationType = "stb"
+	stbChange.Operation = xchange.Create
+	stbChange.NewEntity = stbProfile
+	stbChange.Author = "tester"
+
+	foreignChange := xchange.NewEmptyTelemetryTwoChange()
+	foreignChange.ID = uuid.New().String()
+	foreignChange.EntityID = stbProfile.ID
+	foreignChange.EntityType = xchange.TelemetryTwoProfile
+	foreignChange.ApplicationType = "rdkcloud"
+	foreignChange.Operation = xchange.Create
+	foreignChange.NewEntity = foreignProfile
+	foreignChange.Author = "tester"
+
+	tenantID := db.GetDefaultTenantId()
+	assert.NoError(t, xchange.CreateOneTelemetryTwoChange(tenantID, stbChange))
+	assert.NoError(t, xchange.CreateOneTelemetryTwoChange(tenantID, foreignChange))
+
+	errors := ApproveTelemetryTwoChanges(makeRequest("GET", "/x"), []string{stbChange.ID, foreignChange.ID})
+	assert.Empty(t, errors[stbChange.ID])
+	assert.Contains(t, errors[foreignChange.ID], "Current ApplicationType stb doesn't match with entity's ApplicationType: rdkcloud")
+	assert.NotNil(t, xchange.GetOneApprovedTelemetryTwoChange(tenantID, stbChange.ID))
+	assert.NotNil(t, xchange.GetOneTelemetryTwoChange(tenantID, foreignChange.ID))
+}
+
 func TestRevertTelemetryTwoChange_CreateAndDeleteFlows(t *testing.T) {
 	cleanupChangeTest()
 	// create approval then revert (operation=create) should delete entity

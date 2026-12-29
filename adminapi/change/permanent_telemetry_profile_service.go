@@ -60,9 +60,16 @@ func GetTelemetryProfilesByContext(searchContext map[string]string) []*logupload
 	return filteredProfiles
 }
 
-func UpdatePermanentTelemetryProfile(tenantId string, updatedProfile *logupload.PermanentTelemetryProfile) (*logupload.PermanentTelemetryProfile, error) {
+func UpdatePermanentTelemetryProfile(r *http.Request, tenantId string, updatedProfile *logupload.PermanentTelemetryProfile) (*logupload.PermanentTelemetryProfile, error) {
+	if err := auth.ValidateWrite(r, updatedProfile.ApplicationType, auth.TELEMETRY_ENTITY); err != nil {
+		return nil, err
+	}
+	existingProfile := logupload.GetOnePermanentTelemetryProfile(tenantId, updatedProfile.ID)
+	if existingProfile == nil || !xshared.ApplicationTypeEquals(existingProfile.ApplicationType, updatedProfile.ApplicationType) {
+		return nil, xwcommon.NewRemoteErrorAS(http.StatusNotFound, "Entity with id: "+updatedProfile.ID+" does not exist")
+	}
 	normalizeOnSaveAfterApproving(updatedProfile)
-	err := beforeUpdating(tenantId, updatedProfile)
+	err := beforeUpdating(r, tenantId, updatedProfile)
 	if err != nil {
 		return nil, err
 	}
@@ -148,13 +155,23 @@ func beforeCreating(tenantId string, entity *logupload.PermanentTelemetryProfile
 	return nil
 }
 
-func beforeUpdating(tenantId string, updatedProfile *logupload.PermanentTelemetryProfile) error {
+func beforeUpdating(r *http.Request, tenantId string, updatedProfile *logupload.PermanentTelemetryProfile) error {
 	id := updatedProfile.ID
 	if id == "" {
 		return xwcommon.NewRemoteErrorAS(http.StatusNotFound, "Entity id is empty")
 	}
 	existingEntity := logupload.GetOnePermanentTelemetryProfile(tenantId, id)
 	if existingEntity == nil {
+		return xwcommon.NewRemoteErrorAS(http.StatusNotFound, "Entity with id: "+id+" does not exist")
+	}
+	existingApplicationType := existingEntity.ApplicationType
+	if existingApplicationType == "" {
+		existingApplicationType = xshared.STB
+	}
+	if err := auth.ValidateWrite(r, existingApplicationType, auth.TELEMETRY_ENTITY); err != nil {
+		return xwcommon.NewRemoteErrorAS(http.StatusNotFound, "Entity with id: "+id+" does not exist")
+	}
+	if !xshared.ApplicationTypeEquals(existingEntity.ApplicationType, updatedProfile.ApplicationType) {
 		return xwcommon.NewRemoteErrorAS(http.StatusNotFound, "Entity with id: "+id+" does not exist")
 	}
 	return nil
@@ -281,7 +298,11 @@ func WriteUpdateChangeOrSave(r *http.Request, newProfile *logupload.PermanentTel
 		return nil, err
 	}
 	tenantId := xhttp.GetTenantId(r)
-	if err := beforeUpdating(tenantId, newProfile); err != nil {
+	existingProfile := logupload.GetOnePermanentTelemetryProfile(tenantId, newProfile.ID)
+	if existingProfile == nil || !xshared.ApplicationTypeEquals(existingProfile.ApplicationType, newProfile.ApplicationType) {
+		return nil, xwcommon.NewRemoteErrorAS(http.StatusNotFound, "Entity with id: "+newProfile.ID+" does not exist")
+	}
+	if err := beforeUpdating(r, tenantId, newProfile); err != nil {
 		return nil, err
 	}
 	if err := beforeSavingPermanentTelemetryProfile(tenantId, newProfile); err != nil {

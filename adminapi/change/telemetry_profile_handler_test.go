@@ -1012,3 +1012,80 @@ func TestAddTelemetryProfileEntryHandler_ProfileNotFound(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, rr.Code)
 	assert.Contains(t, rr.Body.String(), "does not exist")
 }
+
+func TestTelemetryProfileEntryHandlersRejectMismatchedApplicationType(t *testing.T) {
+	profile := newSampleProfile("crossAppEntryProfile")
+	profile.ID = "cross-app-entry-profile"
+	profile.ApplicationType = "rdkcloud"
+	assert.NoError(t, xlogupload.SetOnePermanentTelemetryProfile(db.GetDefaultTenantId(), profile.ID, profile))
+	defer xlogupload.DeletePermanentTelemetryProfile(db.GetDefaultTenantId(), profile.ID)
+
+	entry := corelogupload.TelemetryElement{Header: "H", Content: "C", Type: "T", PollingFrequency: "60"}
+	body, _ := json.Marshal([]corelogupload.TelemetryElement{entry})
+
+	r := httptest.NewRequest(http.MethodPut, "/xconfAdminService/telemetry/profile/entry/add/"+profile.ID+"?applicationType=stb", bytes.NewReader(body))
+	rr := xshared.ExecuteRequest(r, chgRouter)
+	assert.Equal(t, http.StatusNotFound, rr.Code)
+
+	r = httptest.NewRequest(http.MethodPut, "/xconfAdminService/telemetry/profile/entry/remove/"+profile.ID+"?applicationType=stb", bytes.NewReader(body))
+	rr = xshared.ExecuteRequest(r, chgRouter)
+	assert.Equal(t, http.StatusNotFound, rr.Code)
+
+	stored := xlogupload.GetOnePermanentTelemetryProfile(db.GetDefaultTenantId(), profile.ID)
+	assert.Len(t, stored.TelemetryProfile, 1)
+}
+
+func TestUpdatePermanentTelemetryProfileRejectsStoredApplicationTypeMismatch(t *testing.T) {
+	profile := newSampleProfile("serviceMismatchProfile")
+	profile.ID = "service-mismatch-profile"
+	profile.ApplicationType = "rdkcloud"
+	assert.NoError(t, xlogupload.SetOnePermanentTelemetryProfile(db.GetDefaultTenantId(), profile.ID, profile))
+	defer xlogupload.DeletePermanentTelemetryProfile(db.GetDefaultTenantId(), profile.ID)
+
+	updated := *profile
+	updated.ApplicationType = "stb"
+	r := httptest.NewRequest(http.MethodPut, "/xconfAdminService/telemetry/profile?applicationType=stb", nil)
+
+	_, err := UpdatePermanentTelemetryProfile(r, db.GetDefaultTenantId(), &updated)
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "does not exist")
+
+	stored := xlogupload.GetOnePermanentTelemetryProfile(db.GetDefaultTenantId(), profile.ID)
+	assert.Equal(t, "rdkcloud", stored.ApplicationType)
+}
+
+func TestUpdateTelemetryProfileChangeHandlerRejectsStoredApplicationTypeMismatch(t *testing.T) {
+	profile := newSampleProfile("changeServiceMismatchProfile")
+	profile.ID = "change-service-mismatch-profile"
+	profile.ApplicationType = "rdkcloud"
+	assert.NoError(t, xlogupload.SetOnePermanentTelemetryProfile(db.GetDefaultTenantId(), profile.ID, profile))
+	defer xlogupload.DeletePermanentTelemetryProfile(db.GetDefaultTenantId(), profile.ID)
+
+	updated := *profile
+	updated.Name = "unauthorized-stb-update"
+	updated.ApplicationType = "stb"
+	body, _ := json.Marshal(&updated)
+	r := httptest.NewRequest(http.MethodPut, "/xconfAdminService/telemetry/profile/change?applicationType=stb", bytes.NewReader(body))
+	rr := xshared.ExecuteRequest(r, chgRouter)
+
+	assert.Equal(t, http.StatusNotFound, rr.Code)
+	assert.Contains(t, rr.Body.String(), "does not exist")
+	assert.Empty(t, GetChangesByEntityId(db.GetDefaultTenantId(), profile.ID))
+}
+
+func TestUpdatePermanentTelemetryProfileAllowsLegacyEmptyApplicationTypeAsSTB(t *testing.T) {
+	profile := newSampleProfile("legacyEmptyApplicationTypeProfile")
+	profile.ID = "legacy-empty-application-type-profile"
+	profile.ApplicationType = ""
+	assert.NoError(t, xlogupload.SetOnePermanentTelemetryProfile(db.GetDefaultTenantId(), profile.ID, profile))
+	defer xlogupload.DeletePermanentTelemetryProfile(db.GetDefaultTenantId(), profile.ID)
+
+	updated := *profile
+	updated.Name = "legacyEmptyApplicationTypeProfileUpdated"
+	updated.ApplicationType = "stb"
+	r := httptest.NewRequest(http.MethodPut, "/xconfAdminService/telemetry/profile?applicationType=stb", nil)
+
+	result, err := UpdatePermanentTelemetryProfile(r, db.GetDefaultTenantId(), &updated)
+	assert.NoError(t, err)
+	assert.Equal(t, "stb", result.ApplicationType)
+}

@@ -152,6 +152,18 @@ func beforeDelete(tenantId string, id string) error {
 	return nil
 }
 
+func validateChangeApplicationType(r *http.Request, applicationType string) error {
+	writeApplication, err := auth.CanWrite(r, auth.CHANGE_ENTITY)
+	if err != nil {
+		return err
+	}
+	if !xshared.ApplicationTypeEquals(writeApplication, applicationType) {
+		return xwcommon.NewRemoteErrorAS(http.StatusBadRequest,
+			fmt.Sprintf("Current ApplicationType %s doesn't match with entity's ApplicationType: %s", writeApplication, applicationType))
+	}
+	return nil
+}
+
 func CreateApprovedChange(r *http.Request, change *xwchange.Change) (*xwchange.ApprovedChange, error) {
 	err := beforeSavingApprovedChange(r, change)
 	if err != nil {
@@ -175,39 +187,60 @@ func Revert(r *http.Request, approvedId string) error {
 	if approvedChange == nil {
 		return xwcommon.NewRemoteErrorAS(http.StatusNotFound, "ApprovedChange with "+approvedId+" id does not exist")
 	}
+	if err := validateChangeApplicationType(r, approvedChange.ApplicationType); err != nil {
+		return err
+	}
 	if xwchange.Delete == approvedChange.Operation {
-		revertDelete(r, approvedId, approvedChange)
+		if err := revertDelete(r, approvedId, approvedChange); err != nil {
+			return err
+		}
 	} else {
-		revertCreateOrUpdateChange(r, approvedId, approvedChange.EntityID, approvedChange)
+		if err := revertCreateOrUpdateChange(r, approvedId, approvedChange.EntityID, approvedChange); err != nil {
+			return err
+		}
 	}
 	userName := auth.GetUserNameOrUnknown(r)
 	log.Info("Change has been reverted by {}: {}", userName, approvedChange)
 	return nil
 }
 
-func revertDelete(r *http.Request, id string, approvedChange *xwchange.ApprovedChange) *xwchange.ApprovedChange {
-	CreatePermanentTelemetryProfile(r, approvedChange.OldEntity)
+func revertDelete(r *http.Request, id string, approvedChange *xwchange.ApprovedChange) error {
+	if _, err := CreatePermanentTelemetryProfile(r, approvedChange.OldEntity); err != nil {
+		return err
+	}
 	tenantId := xhttp.GetTenantId(r)
-	xchange.DeleteOneApprovedChange(tenantId, id)
-	return approvedChange
+	return xchange.DeleteOneApprovedChange(tenantId, id)
 }
 
-func revertCreateOrUpdateChange(r *http.Request, changeId string, entityId string, approvedChange *xwchange.ApprovedChange) *xwchange.ApprovedChange {
+func revertCreateOrUpdateChange(r *http.Request, changeId string, entityId string, approvedChange *xwchange.ApprovedChange) error {
 	tenantId := xhttp.GetTenantId(r)
 	entityToRevert := logupload.GetOnePermanentTelemetryProfile(tenantId, entityId)
+	if entityToRevert == nil {
+		return xwcommon.NewRemoteErrorAS(http.StatusNotFound, "Entity with id: "+entityId+" does not exist")
+	}
 	// in Java, equalPendingEntities(PermanentTelemetryProfile oldEntity, PermanentTelemetryProfile newEntity) always returns true
 	//if (equalPendingEntities(approvedChange.getNewEntity(), entityToRevert)) { is being ignored
 	if xwchange.Create == approvedChange.Operation {
-		DeletePermanentTelemetryProfile(r, entityToRevert.ID)
+		if _, err := DeletePermanentTelemetryProfile(r, entityToRevert.ID); err != nil {
+			return err
+		}
 	} else {
-		UpdatePermanentTelemetryProfile(tenantId, approvedChange.OldEntity)
+		if _, err := UpdatePermanentTelemetryProfile(r, tenantId, approvedChange.OldEntity); err != nil {
+			return err
+		}
 	}
-	xchange.DeleteOneApprovedChange(tenantId, changeId)
-	return approvedChange
+	return xchange.DeleteOneApprovedChange(tenantId, changeId)
 }
 
 func CancelChange(r *http.Request, changeId string) error {
 	tenantId := xhttp.GetTenantId(r)
+	change := xchange.GetOneChange(tenantId, changeId)
+	if change == nil {
+		return xwcommon.NewRemoteErrorAS(http.StatusNotFound, "Change with "+changeId+" id does not exist")
+	}
+	if err := validateChangeApplicationType(r, change.ApplicationType); err != nil {
+		return err
+	}
 	canceledChange, err := Delete(tenantId, changeId)
 	if err != nil {
 		return err
@@ -251,11 +284,13 @@ func groupApprovedChange(change *xwchange.ApprovedChange, groupedChanges map[str
 	}
 }
 
-func GetChangedEntityIds(tenantId string) *[]string {
+func GetChangedEntityIds(tenantId string, applicationType string) *[]string {
 	ids := []string{}
 	changeList := xchange.GetChangeList(tenantId)
 	for _, change := range changeList {
-		ids = append(ids, change.EntityID)
+		if xshared.ApplicationTypeEquals(applicationType, change.ApplicationType) {
+			ids = append(ids, change.EntityID)
+		}
 	}
 	return &ids
 }
@@ -295,6 +330,9 @@ func Approve(r *http.Request, id string) (*xwchange.ApprovedChange, error) {
 	if change == nil {
 		return nil, xwcommon.NewRemoteErrorAS(http.StatusNotFound, "Change with "+id+" id does not exist")
 	}
+	if err := validateChangeApplicationType(r, change.ApplicationType); err != nil {
+		return nil, err
+	}
 
 	var err error
 	var approvedChange *xwchange.ApprovedChange
@@ -302,7 +340,7 @@ func Approve(r *http.Request, id string) (*xwchange.ApprovedChange, error) {
 	case xwchange.Create == change.Operation:
 		_, err = CreatePermanentTelemetryProfile(r, change.NewEntity)
 	case xwchange.Update == change.Operation:
-		_, err = UpdatePermanentTelemetryProfile(tenantId, change.NewEntity)
+		_, err = UpdatePermanentTelemetryProfile(r, tenantId, change.NewEntity)
 	case xwchange.Delete == change.Operation:
 		_, err = DeletePermanentTelemetryProfile(r, change.OldEntity.ID)
 	}
@@ -342,6 +380,10 @@ func ApproveChanges(r *http.Request, changeIds *[]string) (map[string]string, er
 	mergedUpdateChangesByEntityId := make(map[string]*logupload.PermanentTelemetryProfile)
 	entityToByCancelChange := []string{}
 	for _, change := range changesToApprove {
+		if err := validateChangeApplicationType(r, change.ApplicationType); err != nil {
+			logAndCollectChangeException(change, err, errorMessages)
+			continue
+		}
 		var err error
 		switch {
 		case xwchange.Create == change.Operation:
@@ -349,7 +391,7 @@ func ApproveChanges(r *http.Request, changeIds *[]string) (map[string]string, er
 		case xwchange.Update == change.Operation:
 			mergeResult := ApplyUpdateChange(mergedUpdateChangesByEntityId[change.EntityID], change)
 			mergedUpdateChangesByEntityId[mergeResult.ID] = mergeResult
-			_, err = UpdatePermanentTelemetryProfile(tenantId, mergeResult)
+			_, err = UpdatePermanentTelemetryProfile(r, tenantId, mergeResult)
 		case xwchange.Delete == change.Operation:
 			_, err = DeletePermanentTelemetryProfile(r, change.OldEntity.ID)
 		}
@@ -387,9 +429,16 @@ func SaveToApprovedAndCleanUpChange(r *http.Request, change *xwchange.Change) (*
 
 func CancelApprovedChangesByEntityId(r *http.Request, entityIdsToByCancelChanges []string, changeIdsToBeExcluded []string) error {
 	tenantId := xhttp.GetTenantId(r)
+	writeApplication, err := auth.CanWrite(r, auth.CHANGE_ENTITY)
+	if err != nil {
+		return err
+	}
 	for _, entityId := range entityIdsToByCancelChanges {
 		changes := GetChangesByEntityId(tenantId, entityId)
 		for _, changeByEntityId := range changes {
+			if !xshared.ApplicationTypeEquals(writeApplication, changeByEntityId.ApplicationType) {
+				continue
+			}
 			if !xutil.StringSliceContains(changeIdsToBeExcluded, changeByEntityId.ID) {
 				_, err := Delete(tenantId, changeByEntityId.ID)
 				if err != nil {
@@ -439,7 +488,7 @@ func FindByContextForChanges(tenantId string, searchContext map[string]string) [
 	for _, change := range changes {
 		if applicationType, ok := xutil.FindEntryInContext(searchContext, xwcommon.APPLICATION_TYPE, false); ok {
 			if applicationType != "" && applicationType != shared.ALL {
-				if change.ApplicationType != applicationType {
+				if !xshared.ApplicationTypeEquals(applicationType, change.ApplicationType) {
 					continue
 				}
 			}
@@ -477,7 +526,7 @@ func FindByContextForApprovedChanges(r *http.Request, searchContext map[string]s
 	for _, change := range approvedChanges {
 		if applicationType, ok := xutil.FindEntryInContext(searchContext, xwcommon.APPLICATION_TYPE, false); ok {
 			if applicationType != "" && applicationType != xwshared.ALL {
-				if change.ApplicationType != applicationType {
+				if !xshared.ApplicationTypeEquals(applicationType, change.ApplicationType) {
 					continue
 				}
 			}

@@ -7,10 +7,12 @@ import (
 	"testing"
 
 	xchange "github.com/rdkcentral/xconfadmin/shared/change"
+	logupload "github.com/rdkcentral/xconfadmin/shared/logupload"
 	"github.com/rdkcentral/xconfwebconfig/db"
 	"github.com/rdkcentral/xconfwebconfig/shared"
 	xwchange "github.com/rdkcentral/xconfwebconfig/shared/change"
 	xwlogupload "github.com/rdkcentral/xconfwebconfig/shared/logupload"
+	"github.com/stretchr/testify/assert"
 )
 
 // helper builders
@@ -183,7 +185,7 @@ func TestGetChangedEntityIds(t *testing.T) {
 	if err := xchange.CreateOneChange(db.GetDefaultTenantId(), c); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
-	ids := GetChangedEntityIds(db.GetDefaultTenantId())
+	ids := GetChangedEntityIds(db.GetDefaultTenantId(), shared.STB)
 	if ids == nil || len(*ids) == 0 {
 		t.Fatalf("expected at least one changed entity id")
 	}
@@ -247,6 +249,29 @@ func TestApproveChangesBatch(t *testing.T) {
 	if xchange.GetOneApprovedChange(tenantId, c1.ID) == nil || xchange.GetOneApprovedChange(tenantId, c2.ID) == nil {
 		t.Fatalf("expected both approved")
 	}
+}
+
+func TestApproveChangesMixedApplicationTypes(t *testing.T) {
+	defer cleanupAllChanges()
+	defer cleanupAllApprovedChanges()
+	defer cleanupAllPermanentTelemetryProfiles()
+
+	stbProfile := buildPermTelemetryProfile("mixed-stb-profile", "mixed-stb-profile", shared.STB)
+	rdkcloudProfile := buildPermTelemetryProfile("mixed-rdkcloud-profile", "mixed-rdkcloud-profile", "rdkcloud")
+	stbChange := buildChange("mixed-stb-change", xwchange.Create, nil, stbProfile, shared.STB, "author")
+	rdkcloudChange := buildChange("mixed-rdkcloud-change", xwchange.Create, nil, rdkcloudProfile, "rdkcloud", "author")
+	assert.NoError(t, xchange.CreateOneChange(db.GetDefaultTenantId(), stbChange))
+	assert.NoError(t, xchange.CreateOneChange(db.GetDefaultTenantId(), rdkcloudChange))
+
+	ids := []string{stbChange.ID, rdkcloudChange.ID}
+	errors, err := ApproveChanges(dummyRequest(), &ids)
+	assert.NoError(t, err)
+	assert.Empty(t, errors[stbChange.ID])
+	assert.Contains(t, errors[rdkcloudChange.ID], "Current ApplicationType stb doesn't match with entity's ApplicationType: rdkcloud")
+	assert.NotNil(t, xchange.GetOneApprovedChange(db.GetDefaultTenantId(), stbChange.ID))
+	assert.Nil(t, xchange.GetOneChange(db.GetDefaultTenantId(), stbChange.ID))
+	assert.NotNil(t, xchange.GetOneChange(db.GetDefaultTenantId(), rdkcloudChange.ID))
+	assert.Nil(t, logupload.GetOnePermanentTelemetryProfile(db.GetDefaultTenantId(), rdkcloudProfile.ID))
 }
 
 func TestRevertChangeCreate(t *testing.T) {
@@ -321,6 +346,20 @@ func TestRevertErrors(t *testing.T) {
 	if err := Revert(dummyRequest(), "no-id"); err == nil {
 		t.Fatalf("expected not found error")
 	}
+}
+
+func TestRevertKeepsApprovedChangeWhenRestoreFails(t *testing.T) {
+	defer cleanupAllApprovedChanges()
+
+	oldProfile := buildPermTelemetryProfile("revert-missing-profile", "revert-missing-profile", shared.STB)
+	newProfile := buildPermTelemetryProfile("revert-missing-profile", "revert-missing-profile-updated", shared.STB)
+	approved := buildChange("revert-restore-failure", xwchange.Update, oldProfile, newProfile, shared.STB, "author")
+	approvedChange := xwchange.ApprovedChange(*approved)
+	assert.NoError(t, xchange.SetOneApprovedChange(db.GetDefaultTenantId(), &approvedChange))
+
+	err := Revert(dummyRequest(), approvedChange.ID)
+	assert.Error(t, err)
+	assert.NotNil(t, xchange.GetOneApprovedChange(db.GetDefaultTenantId(), approvedChange.ID))
 }
 
 func TestApproveChangesErrors(t *testing.T) {
