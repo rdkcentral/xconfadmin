@@ -191,34 +191,45 @@ func Revert(r *http.Request, approvedId string) error {
 		return err
 	}
 	if xwchange.Delete == approvedChange.Operation {
-		revertDelete(r, approvedId, approvedChange)
+		if err := revertDelete(r, approvedId, approvedChange); err != nil {
+			return err
+		}
 	} else {
-		revertCreateOrUpdateChange(r, approvedId, approvedChange.EntityID, approvedChange)
+		if err := revertCreateOrUpdateChange(r, approvedId, approvedChange.EntityID, approvedChange); err != nil {
+			return err
+		}
 	}
 	userName := auth.GetUserNameOrUnknown(r)
 	log.Info("Change has been reverted by {}: {}", userName, approvedChange)
 	return nil
 }
 
-func revertDelete(r *http.Request, id string, approvedChange *xwchange.ApprovedChange) *xwchange.ApprovedChange {
-	CreatePermanentTelemetryProfile(r, approvedChange.OldEntity)
+func revertDelete(r *http.Request, id string, approvedChange *xwchange.ApprovedChange) error {
+	if _, err := CreatePermanentTelemetryProfile(r, approvedChange.OldEntity); err != nil {
+		return err
+	}
 	tenantId := xhttp.GetTenantId(r)
-	xchange.DeleteOneApprovedChange(tenantId, id)
-	return approvedChange
+	return xchange.DeleteOneApprovedChange(tenantId, id)
 }
 
-func revertCreateOrUpdateChange(r *http.Request, changeId string, entityId string, approvedChange *xwchange.ApprovedChange) *xwchange.ApprovedChange {
+func revertCreateOrUpdateChange(r *http.Request, changeId string, entityId string, approvedChange *xwchange.ApprovedChange) error {
 	tenantId := xhttp.GetTenantId(r)
 	entityToRevert := logupload.GetOnePermanentTelemetryProfile(tenantId, entityId)
+	if entityToRevert == nil {
+		return xwcommon.NewRemoteErrorAS(http.StatusNotFound, "Entity with id: "+entityId+" does not exist")
+	}
 	// in Java, equalPendingEntities(PermanentTelemetryProfile oldEntity, PermanentTelemetryProfile newEntity) always returns true
 	//if (equalPendingEntities(approvedChange.getNewEntity(), entityToRevert)) { is being ignored
 	if xwchange.Create == approvedChange.Operation {
-		DeletePermanentTelemetryProfile(r, entityToRevert.ID)
+		if _, err := DeletePermanentTelemetryProfile(r, entityToRevert.ID); err != nil {
+			return err
+		}
 	} else {
-		UpdatePermanentTelemetryProfile(r, tenantId, approvedChange.OldEntity)
+		if _, err := UpdatePermanentTelemetryProfile(r, tenantId, approvedChange.OldEntity); err != nil {
+			return err
+		}
 	}
-	xchange.DeleteOneApprovedChange(tenantId, changeId)
-	return approvedChange
+	return xchange.DeleteOneApprovedChange(tenantId, changeId)
 }
 
 func CancelChange(r *http.Request, changeId string) error {
@@ -477,7 +488,7 @@ func FindByContextForChanges(tenantId string, searchContext map[string]string) [
 	for _, change := range changes {
 		if applicationType, ok := xutil.FindEntryInContext(searchContext, xwcommon.APPLICATION_TYPE, false); ok {
 			if applicationType != "" && applicationType != shared.ALL {
-				if change.ApplicationType != applicationType {
+				if !xshared.ApplicationTypeEquals(applicationType, change.ApplicationType) {
 					continue
 				}
 			}
@@ -515,7 +526,7 @@ func FindByContextForApprovedChanges(r *http.Request, searchContext map[string]s
 	for _, change := range approvedChanges {
 		if applicationType, ok := xutil.FindEntryInContext(searchContext, xwcommon.APPLICATION_TYPE, false); ok {
 			if applicationType != "" && applicationType != xwshared.ALL {
-				if change.ApplicationType != applicationType {
+				if !xshared.ApplicationTypeEquals(applicationType, change.ApplicationType) {
 					continue
 				}
 			}

@@ -11,6 +11,7 @@ import (
 	"github.com/rdkcentral/xconfwebconfig/shared"
 	xwchange "github.com/rdkcentral/xconfwebconfig/shared/change"
 	xwlogupload "github.com/rdkcentral/xconfwebconfig/shared/logupload"
+	"github.com/stretchr/testify/assert"
 )
 
 // helper builders
@@ -321,6 +322,20 @@ func TestRevertErrors(t *testing.T) {
 	if err := Revert(dummyRequest(), "no-id"); err == nil {
 		t.Fatalf("expected not found error")
 	}
+}
+
+func TestRevertKeepsApprovedChangeWhenRestoreFails(t *testing.T) {
+	defer cleanupAllApprovedChanges()
+
+	oldProfile := buildPermTelemetryProfile("revert-missing-profile", "revert-missing-profile", shared.STB)
+	newProfile := buildPermTelemetryProfile("revert-missing-profile", "revert-missing-profile-updated", shared.STB)
+	approved := buildChange("revert-restore-failure", xwchange.Update, oldProfile, newProfile, shared.STB, "author")
+	approvedChange := xwchange.ApprovedChange(*approved)
+	assert.NoError(t, xchange.SetOneApprovedChange(db.GetDefaultTenantId(), &approvedChange))
+
+	err := Revert(dummyRequest(), approvedChange.ID)
+	assert.Error(t, err)
+	assert.NotNil(t, xchange.GetOneApprovedChange(db.GetDefaultTenantId(), approvedChange.ID))
 }
 
 func TestApproveChangesErrors(t *testing.T) {

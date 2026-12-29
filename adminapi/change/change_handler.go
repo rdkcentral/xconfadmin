@@ -166,8 +166,6 @@ func createHeadersMap(tenantId string, applicationType string) map[string]string
 	headerMap := make(map[string]string, 2)
 	changeListAll := xchange.GetChangeList(tenantId)
 	approvedChangeListAll := xchange.GetApprovedChangeList(tenantId)
-	var lenChangeList int = len(changeListAll)
-	var lenApprovedChangeList int = len(approvedChangeListAll)
 	var changeList = []*xwchange.Change{}
 	var approvedChangeList = []*xwchange.ApprovedChange{}
 	for _, change := range changeListAll {
@@ -183,12 +181,12 @@ func createHeadersMap(tenantId string, applicationType string) map[string]string
 	if changeList == nil {
 		headerMap[PENDING_CHANGE_SIZE] = "0"
 	} else {
-		headerMap[PENDING_CHANGE_SIZE] = strconv.Itoa(lenChangeList)
+		headerMap[PENDING_CHANGE_SIZE] = strconv.Itoa(len(changeList))
 	}
 	if approvedChangeList == nil {
 		headerMap[APPROVED_CHANGE_SIZE] = "0"
 	} else {
-		headerMap[APPROVED_CHANGE_SIZE] = strconv.Itoa(lenApprovedChangeList)
+		headerMap[APPROVED_CHANGE_SIZE] = strconv.Itoa(len(approvedChangeList))
 	}
 	return headerMap
 }

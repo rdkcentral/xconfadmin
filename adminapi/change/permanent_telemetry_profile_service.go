@@ -64,6 +64,10 @@ func UpdatePermanentTelemetryProfile(r *http.Request, tenantId string, updatedPr
 	if err := auth.ValidateWrite(r, updatedProfile.ApplicationType, auth.TELEMETRY_ENTITY); err != nil {
 		return nil, err
 	}
+	existingProfile := logupload.GetOnePermanentTelemetryProfile(tenantId, updatedProfile.ID)
+	if existingProfile == nil || !xshared.ApplicationTypeEquals(existingProfile.ApplicationType, updatedProfile.ApplicationType) {
+		return nil, xwcommon.NewRemoteErrorAS(http.StatusNotFound, "Entity with id: "+updatedProfile.ID+" does not exist")
+	}
 	normalizeOnSaveAfterApproving(updatedProfile)
 	err := beforeUpdating(tenantId, updatedProfile)
 	if err != nil {

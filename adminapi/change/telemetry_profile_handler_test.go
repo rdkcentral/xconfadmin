@@ -1034,3 +1034,22 @@ func TestTelemetryProfileEntryHandlersRejectMismatchedApplicationType(t *testing
 	stored := xlogupload.GetOnePermanentTelemetryProfile(db.GetDefaultTenantId(), profile.ID)
 	assert.Len(t, stored.TelemetryProfile, 1)
 }
+
+func TestUpdatePermanentTelemetryProfileRejectsStoredApplicationTypeMismatch(t *testing.T) {
+	profile := newSampleProfile("serviceMismatchProfile")
+	profile.ID = "service-mismatch-profile"
+	profile.ApplicationType = "rdkcloud"
+	assert.NoError(t, xlogupload.SetOnePermanentTelemetryProfile(db.GetDefaultTenantId(), profile.ID, profile))
+	defer xlogupload.DeletePermanentTelemetryProfile(db.GetDefaultTenantId(), profile.ID)
+
+	updated := *profile
+	updated.ApplicationType = "stb"
+	r := httptest.NewRequest(http.MethodPut, "/xconfAdminService/telemetry/profile?applicationType=stb", nil)
+
+	_, err := UpdatePermanentTelemetryProfile(r, db.GetDefaultTenantId(), &updated)
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "does not exist")
+
+	stored := xlogupload.GetOnePermanentTelemetryProfile(db.GetDefaultTenantId(), profile.ID)
+	assert.Equal(t, "rdkcloud", stored.ApplicationType)
+}

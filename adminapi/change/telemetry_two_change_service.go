@@ -27,6 +27,7 @@ import (
 	"github.com/rdkcentral/xconfadmin/adminapi/auth"
 	xcommon "github.com/rdkcentral/xconfadmin/common"
 	xhttp "github.com/rdkcentral/xconfadmin/http"
+	xshared "github.com/rdkcentral/xconfadmin/shared"
 	xchange "github.com/rdkcentral/xconfadmin/shared/change"
 	xutil "github.com/rdkcentral/xconfadmin/util"
 
@@ -43,7 +44,7 @@ func GetTelemetryTwoChangeEntityIds(tenantId string, applicationType string) []s
 	ids := []string{}
 	changeList := xchange.GetAllTelemetryTwoChangeList(tenantId)
 	for _, change := range changeList {
-		if change.ApplicationType == applicationType {
+		if xshared.ApplicationTypeEquals(applicationType, change.ApplicationType) {
 			ids = append(ids, change.EntityID)
 		}
 	}

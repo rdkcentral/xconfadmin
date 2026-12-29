@@ -345,6 +345,7 @@ func TestRevertChangeHandler_RevertUpdateOperation(t *testing.T) {
 	// Create a copy of oldProfile for storing in the Change object
 	// This ensures the oldEntity reference doesn't get modified
 	oldProfileCopy := &logupload.PermanentTelemetryProfile{
+		Type:             logupload.PermanentTelemetryProfileConst,
 		ID:               oldProfile.ID,
 		Name:             oldProfile.Name,
 		ApplicationType:  oldProfile.ApplicationType,
@@ -364,6 +365,7 @@ func TestRevertChangeHandler_RevertUpdateOperation(t *testing.T) {
 
 	// Create modified profile with the same ID but updated values
 	newProfile := &logupload.PermanentTelemetryProfile{
+		Type:             logupload.PermanentTelemetryProfileConst,
 		ID:               oldProfile.ID,
 		Name:             "updated-name",
 		ApplicationType:  "stb",
@@ -594,6 +596,7 @@ func TestRevertChangeHandler_DuplicateRevertAttempt(t *testing.T) {
 
 func createTestPermanentTelemetryProfile(name string, applicationType string) *logupload.PermanentTelemetryProfile {
 	profile := &logupload.PermanentTelemetryProfile{
+		Type:             logupload.PermanentTelemetryProfileConst,
 		ID:               "profile-" + name,
 		Name:             name,
 		ApplicationType:  applicationType,
