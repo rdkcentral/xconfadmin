@@ -183,7 +183,7 @@ func TestGetChangedEntityIds(t *testing.T) {
 	if err := xchange.CreateOneChange(db.GetDefaultTenantId(), c); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
-	ids := GetChangedEntityIds(db.GetDefaultTenantId())
+	ids := GetChangedEntityIds(db.GetDefaultTenantId(), shared.STB)
 	if ids == nil || len(*ids) == 0 {
 		t.Fatalf("expected at least one changed entity id")
 	}

@@ -39,11 +39,13 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
-func GetTelemetryTwoChangeEntityIds(tenantId string) []string {
+func GetTelemetryTwoChangeEntityIds(tenantId string, applicationType string) []string {
 	ids := []string{}
 	changeList := xchange.GetAllTelemetryTwoChangeList(tenantId)
 	for _, change := range changeList {
-		ids = append(ids, change.EntityID)
+		if change.ApplicationType == applicationType {
+			ids = append(ids, change.EntityID)
+		}
 	}
 	return ids
 }
@@ -143,6 +145,9 @@ func ApproveTelemetryTwoChange(r *http.Request, changeId string) (*xwchange.Appr
 	if change == nil {
 		return nil, xwcommon.NewRemoteErrorAS(http.StatusNotFound, fmt.Sprintf("Entity with id  %s does not exist", changeId))
 	}
+	if err := validateChangeApplicationType(r, change.ApplicationType); err != nil {
+		return nil, err
+	}
 
 	if change.Operation == xchange.Create {
 		if _, err := CreateTelemetryTwoProfile(r, change.NewEntity); err != nil {
@@ -154,7 +159,7 @@ func ApproveTelemetryTwoChange(r *http.Request, changeId string) (*xwchange.Appr
 			return nil, err
 		}
 
-		if err := DeleteTelemetryTwoChange(tenantId, changeId); err != nil {
+		if err := DeleteTelemetryTwoChange(r, tenantId, changeId); err != nil {
 			return nil, err
 		}
 
@@ -176,6 +181,10 @@ func ApproveTelemetryTwoChanges(r *http.Request, changeIds []string) map[string]
 	tenantId := xhttp.GetTenantId(r)
 	changesToApprove := GetTelemetryTwoChangesByIds(tenantId, changeIds)
 	for _, change := range changesToApprove {
+		if err := validateChangeApplicationType(r, change.ApplicationType); err != nil {
+			errorMessages[change.ID] = err.Error()
+			continue
+		}
 		var err error
 		switch {
 		case xchange.Create == change.Operation:
@@ -227,7 +236,14 @@ func SaveToApprovedApprovedTelemetryTwoChange(r *http.Request, change *xwchange.
 	return approvedChange, nil
 }
 
-func DeleteTelemetryTwoChange(tenantId string, changeId string) error {
+func DeleteTelemetryTwoChange(r *http.Request, tenantId string, changeId string) error {
+	change := xchange.GetOneTelemetryTwoChange(tenantId, changeId)
+	if change == nil {
+		return xwcommon.NewRemoteErrorAS(http.StatusNotFound, fmt.Sprintf("TelemetryTwoChange with %s id does not exist", changeId))
+	}
+	if err := validateChangeApplicationType(r, change.ApplicationType); err != nil {
+		return err
+	}
 	if err := beforeDeleteTelemetryTwoChange(tenantId, changeId); err != nil {
 		return err
 	}
@@ -237,7 +253,14 @@ func DeleteTelemetryTwoChange(tenantId string, changeId string) error {
 	return nil
 }
 
-func DeleteApprovedTelemetryTwoChange(tenantId string, changeId string) error {
+func DeleteApprovedTelemetryTwoChange(r *http.Request, tenantId string, changeId string) error {
+	approvedChange := xchange.GetOneApprovedTelemetryTwoChange(tenantId, changeId)
+	if approvedChange == nil {
+		return xwcommon.NewRemoteErrorAS(http.StatusNotFound, fmt.Sprintf("ApprovedTelemetryTwoChange with %s id does not exist", changeId))
+	}
+	if err := validateChangeApplicationType(r, approvedChange.ApplicationType); err != nil {
+		return err
+	}
 	if err := beforeDeleteApprovedTelemetryTwoChange(tenantId, changeId); err != nil {
 		return err
 	}
@@ -252,6 +275,9 @@ func RevertTelemetryTwoChange(r *http.Request, approvedId string) *xwhttp.Respon
 	approvedChange := xchange.GetOneApprovedTelemetryTwoChange(tenantId, approvedId)
 	if approvedChange == nil {
 		return xwhttp.NewResponseEntity(http.StatusNotFound, fmt.Errorf("ApprovedTelemetryTwoChange with %s id does not exist", approvedId), nil)
+	}
+	if err := validateChangeApplicationType(r, approvedChange.ApplicationType); err != nil {
+		return xwhttp.NewResponseEntity(http.StatusBadRequest, err, nil)
 	}
 
 	if approvedChange.Operation == xchange.Delete {
@@ -394,20 +420,20 @@ func beforeSavingApprovedTelemetryTwoChange(r *http.Request, approvedChange *xwc
 
 func beforeDeleteTelemetryTwoChange(tenantId string, id string) error {
 	if id == "" {
-		xwcommon.NewRemoteErrorAS(http.StatusBadRequest, "Id is blank")
+		return xwcommon.NewRemoteErrorAS(http.StatusBadRequest, "Id is blank")
 	}
 	if change := xchange.GetOneTelemetryTwoChange(tenantId, id); change == nil {
-		xwcommon.NewRemoteErrorAS(http.StatusNotFound, fmt.Sprintf("TelemetryTwoChange with %s id does not exist", id))
+		return xwcommon.NewRemoteErrorAS(http.StatusNotFound, fmt.Sprintf("TelemetryTwoChange with %s id does not exist", id))
 	}
 	return nil
 }
 
 func beforeDeleteApprovedTelemetryTwoChange(tenantId string, id string) error {
 	if id == "" {
-		xwcommon.NewRemoteErrorAS(http.StatusBadRequest, "Id is blank")
+		return xwcommon.NewRemoteErrorAS(http.StatusBadRequest, "Id is blank")
 	}
 	if change := xchange.GetOneApprovedTelemetryTwoChange(tenantId, id); change == nil {
-		xwcommon.NewRemoteErrorAS(http.StatusNotFound, fmt.Sprintf("ApprovedTelemetryTwoChange with %s id does not exist", id))
+		return xwcommon.NewRemoteErrorAS(http.StatusNotFound, fmt.Sprintf("ApprovedTelemetryTwoChange with %s id does not exist", id))
 	}
 	return nil
 }
@@ -421,7 +447,7 @@ func revertDeleteApprovedTelemetryTwoChange(r *http.Request, approvedChange *xwc
 	}
 
 	tenantId := xhttp.GetTenantId(r)
-	if err := DeleteApprovedTelemetryTwoChange(tenantId, approvedChange.ID); err != nil {
+	if err := DeleteApprovedTelemetryTwoChange(r, tenantId, approvedChange.ID); err != nil {
 		return err
 	}
 	return nil
@@ -444,7 +470,7 @@ func revertCreateOrUpdateApprovedTelemetryTwoChange(r *http.Request, approvedCha
 		}
 	}
 
-	return DeleteApprovedTelemetryTwoChange(tenantId, approvedChange.ID)
+	return DeleteApprovedTelemetryTwoChange(r, tenantId, approvedChange.ID)
 }
 
 func buildToCreateTelemetryTwoChange(newEntity *logupload.TelemetryTwoProfile, applicationType string, userName string) *xwchange.TelemetryTwoChange {
@@ -542,7 +568,7 @@ func saveToApprovedAndCleanUpTelemetryTwoChange(r *http.Request, change *xwchang
 	}
 
 	tenantId := xhttp.GetTenantId(r)
-	if err := DeleteTelemetryTwoChange(tenantId, change.ID); err != nil {
+	if err := DeleteTelemetryTwoChange(r, tenantId, change.ID); err != nil {
 		return err
 	}
 	userName := auth.GetUserNameOrUnknown(r)
@@ -556,7 +582,7 @@ func cancelApprovedTelemetryTwoChangesByEntityId(r *http.Request, entityIdsToByC
 		changes := GetTelemetryTwoChangesByEntityId(tenantId, entityId)
 		for _, change := range changes {
 			if !xwutil.Contains(changeIdsToBeExcluded, change.ID) {
-				if err := DeleteTelemetryTwoChange(tenantId, change.ID); err != nil {
+				if err := DeleteTelemetryTwoChange(r, tenantId, change.ID); err != nil {
 					return err
 				}
 				userName := auth.GetUserNameOrUnknown(r)

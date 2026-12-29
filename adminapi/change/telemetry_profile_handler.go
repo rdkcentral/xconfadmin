@@ -205,7 +205,7 @@ func UpdateTelemetryProfileHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tenantId := xhttp.GetTenantId(r)
-	updatedProfile, err := UpdatePermanentTelemetryProfile(tenantId, permTelemetryProfile)
+	updatedProfile, err := UpdatePermanentTelemetryProfile(r, tenantId, permTelemetryProfile)
 	if err != nil {
 		xhttp.AdminError(w, err)
 		return
@@ -497,7 +497,7 @@ func AddTelemetryProfileEntryHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	profile.TelemetryProfile = updatedTelemetryEntries
-	updatedProfile, err := UpdatePermanentTelemetryProfile(tenantId, profile)
+	updatedProfile, err := UpdatePermanentTelemetryProfile(r, tenantId, profile)
 	if err != nil {
 		xhttp.AdminError(w, err)
 		return
@@ -633,7 +633,7 @@ func RemoveTelemetryProfileEntryHandler(w http.ResponseWriter, r *http.Request) 
 	}
 	profile.TelemetryProfile = updatedTelemetryEntries
 
-	change, err := UpdatePermanentTelemetryProfile(tenantId, profile)
+	change, err := UpdatePermanentTelemetryProfile(r, tenantId, profile)
 	if err != nil {
 		xhttp.AdminError(w, err)
 		return

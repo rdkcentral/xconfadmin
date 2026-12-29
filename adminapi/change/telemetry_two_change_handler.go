@@ -24,7 +24,9 @@ import (
 	"sort"
 	"strconv"
 
+	xshared "github.com/rdkcentral/xconfadmin/shared"
 	xchange "github.com/rdkcentral/xconfadmin/shared/change"
+	xwchange "github.com/rdkcentral/xconfwebconfig/shared/change"
 
 	xutil "github.com/rdkcentral/xconfadmin/util"
 
@@ -83,14 +85,14 @@ func GetApprovedTwoChangesHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func GetTwoChangeEntityIdsHandler(w http.ResponseWriter, r *http.Request) {
-	_, err := auth.CanRead(r, auth.CHANGE_ENTITY)
+	applicationType, err := auth.CanRead(r, auth.CHANGE_ENTITY)
 	if err != nil {
 		xhttp.AdminError(w, err)
 		return
 	}
 
 	tenantId := xhttp.GetTenantId(r)
-	entityIds := GetTelemetryTwoChangeEntityIds(tenantId)
+	entityIds := GetTelemetryTwoChangeEntityIds(tenantId, applicationType)
 	res, err := xhttp.ReturnJsonResponse(entityIds, r)
 	if err != nil {
 		xhttp.AdminError(w, err)
@@ -232,7 +234,7 @@ func CancelTwoChangeHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tenantId := xhttp.GetTenantId(r)
-	if err := DeleteTelemetryTwoChange(tenantId, changeId); err != nil {
+	if err := DeleteTelemetryTwoChange(r, tenantId, changeId); err != nil {
 		xhttp.AdminError(w, err)
 		return
 	}
@@ -244,7 +246,7 @@ func CancelTwoChangeHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func GetGroupedTwoChangesHandler(w http.ResponseWriter, r *http.Request) {
-	_, err := auth.CanRead(r, auth.CHANGE_ENTITY)
+	applicationType, err := auth.CanRead(r, auth.CHANGE_ENTITY)
 	if err != nil {
 		xhttp.AdminError(w, err)
 		return
@@ -264,6 +266,13 @@ func GetGroupedTwoChangesHandler(w http.ResponseWriter, r *http.Request) {
 
 	tenantId := xhttp.GetTenantId(r)
 	changes := xchange.GetAllTelemetryTwoChangeList(tenantId)
+	filteredChanges := make([]*xwchange.TelemetryTwoChange, 0, len(changes))
+	for _, change := range changes {
+		if xshared.ApplicationTypeEquals(applicationType, change.ApplicationType) {
+			filteredChanges = append(filteredChanges, change)
+		}
+	}
+	changes = filteredChanges
 	changesPerPage := GeneratePageTelemetryTwoChanges(changes, pageNumber, pageSize)
 	if err != nil {
 		xhttp.WriteAdminErrorResponse(w, http.StatusBadRequest, err.Error())
@@ -281,7 +290,7 @@ func GetGroupedTwoChangesHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func GetGroupedApprovedTwoChangesHandler(w http.ResponseWriter, r *http.Request) {
-	_, err := auth.CanRead(r, auth.CHANGE_ENTITY)
+	applicationType, err := auth.CanRead(r, auth.CHANGE_ENTITY)
 	if err != nil {
 		xhttp.AdminError(w, err)
 		return
@@ -301,6 +310,13 @@ func GetGroupedApprovedTwoChangesHandler(w http.ResponseWriter, r *http.Request)
 
 	tenantId := xhttp.GetTenantId(r)
 	changes := xchange.GetAllApprovedTelemetryTwoChangeList(tenantId)
+	filteredChanges := make([]*xwchange.ApprovedTelemetryTwoChange, 0, len(changes))
+	for _, change := range changes {
+		if xshared.ApplicationTypeEquals(applicationType, change.ApplicationType) {
+			filteredChanges = append(filteredChanges, change)
+		}
+	}
+	changes = filteredChanges
 	changesPerPage := GeneratePageApprovedTelemetryTwoChanges(changes, pageNumber, pageSize)
 	if err != nil {
 		xhttp.WriteAdminErrorResponse(w, http.StatusBadRequest, err.Error())

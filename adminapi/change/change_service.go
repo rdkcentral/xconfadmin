@@ -215,7 +215,7 @@ func revertCreateOrUpdateChange(r *http.Request, changeId string, entityId strin
 	if xwchange.Create == approvedChange.Operation {
 		DeletePermanentTelemetryProfile(r, entityToRevert.ID)
 	} else {
-		UpdatePermanentTelemetryProfile(tenantId, approvedChange.OldEntity)
+		UpdatePermanentTelemetryProfile(r, tenantId, approvedChange.OldEntity)
 	}
 	xchange.DeleteOneApprovedChange(tenantId, changeId)
 	return approvedChange
@@ -273,11 +273,13 @@ func groupApprovedChange(change *xwchange.ApprovedChange, groupedChanges map[str
 	}
 }
 
-func GetChangedEntityIds(tenantId string) *[]string {
+func GetChangedEntityIds(tenantId string, applicationType string) *[]string {
 	ids := []string{}
 	changeList := xchange.GetChangeList(tenantId)
 	for _, change := range changeList {
-		ids = append(ids, change.EntityID)
+		if xshared.ApplicationTypeEquals(applicationType, change.ApplicationType) {
+			ids = append(ids, change.EntityID)
+		}
 	}
 	return &ids
 }
@@ -327,7 +329,7 @@ func Approve(r *http.Request, id string) (*xwchange.ApprovedChange, error) {
 	case xwchange.Create == change.Operation:
 		_, err = CreatePermanentTelemetryProfile(r, change.NewEntity)
 	case xwchange.Update == change.Operation:
-		_, err = UpdatePermanentTelemetryProfile(tenantId, change.NewEntity)
+		_, err = UpdatePermanentTelemetryProfile(r, tenantId, change.NewEntity)
 	case xwchange.Delete == change.Operation:
 		_, err = DeletePermanentTelemetryProfile(r, change.OldEntity.ID)
 	}
@@ -378,7 +380,7 @@ func ApproveChanges(r *http.Request, changeIds *[]string) (map[string]string, er
 		case xwchange.Update == change.Operation:
 			mergeResult := ApplyUpdateChange(mergedUpdateChangesByEntityId[change.EntityID], change)
 			mergedUpdateChangesByEntityId[mergeResult.ID] = mergeResult
-			_, err = UpdatePermanentTelemetryProfile(tenantId, mergeResult)
+			_, err = UpdatePermanentTelemetryProfile(r, tenantId, mergeResult)
 		case xwchange.Delete == change.Operation:
 			_, err = DeletePermanentTelemetryProfile(r, change.OldEntity.ID)
 		}

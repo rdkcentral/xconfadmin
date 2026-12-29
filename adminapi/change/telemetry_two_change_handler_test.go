@@ -92,6 +92,45 @@ func TestApproveAndCancelAndRevertHandlers(t *testing.T) {
 	assert.Equal(t, http.StatusOK, rr3.Code)
 }
 
+func TestTelemetryTwoChangeHandlersRejectMismatchedApplicationType(t *testing.T) {
+	cleanupChangeTest()
+	defer cleanupChangeTest()
+
+	change := &xwchange.TelemetryTwoChange{
+		ID:              uuid.New().String(),
+		EntityID:        uuid.New().String(),
+		EntityType:      xchange.TelemetryTwoProfile,
+		ApplicationType: "rdkcloud",
+		Operation:       xchange.Create,
+		Author:          "tester",
+	}
+	assert.NoError(t, xchange.CreateOneTelemetryTwoChange(db.GetDefaultTenantId(), change))
+
+	r := httptest.NewRequest("GET", "/xconfAdminService/telemetry/v2/change/approve/"+change.ID+"?applicationType=stb", nil)
+	r = mux.SetURLVars(r, map[string]string{"changeId": change.ID})
+	rr := httptest.NewRecorder()
+	ApproveTwoChangeHandler(rr, r)
+	assert.Equal(t, http.StatusBadRequest, rr.Code)
+	assert.Contains(t, rr.Body.String(), "Current ApplicationType stb doesn't match with entity's ApplicationType: rdkcloud")
+	assert.NotNil(t, xchange.GetOneTelemetryTwoChange(db.GetDefaultTenantId(), change.ID))
+
+	r = httptest.NewRequest("GET", "/xconfAdminService/telemetry/v2/change/cancel/"+change.ID+"?applicationType=stb", nil)
+	r = mux.SetURLVars(r, map[string]string{"changeId": change.ID})
+	rr = httptest.NewRecorder()
+	CancelTwoChangeHandler(rr, r)
+	assert.Equal(t, http.StatusBadRequest, rr.Code)
+	assert.NotNil(t, xchange.GetOneTelemetryTwoChange(db.GetDefaultTenantId(), change.ID))
+
+	approved := xchange.NewApprovedTelemetryTwoChange(change)
+	assert.NoError(t, xchange.SetOneApprovedTelemetryTwoChange(db.GetDefaultTenantId(), approved))
+	r = httptest.NewRequest("GET", "/xconfAdminService/telemetry/v2/change/revert/"+approved.ID+"?applicationType=stb", nil)
+	r = mux.SetURLVars(r, map[string]string{"approveId": approved.ID})
+	rr = httptest.NewRecorder()
+	RevertTwoChangeHandler(rr, r)
+	assert.Equal(t, http.StatusBadRequest, rr.Code)
+	assert.NotNil(t, xchange.GetOneApprovedTelemetryTwoChange(db.GetDefaultTenantId(), approved.ID))
+}
+
 func TestGroupedAndFilteredHandlers(t *testing.T) {
 	cleanupChangeTest()
 	for i := 0; i < 3; i++ {

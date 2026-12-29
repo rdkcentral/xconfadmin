@@ -60,7 +60,10 @@ func GetTelemetryProfilesByContext(searchContext map[string]string) []*logupload
 	return filteredProfiles
 }
 
-func UpdatePermanentTelemetryProfile(tenantId string, updatedProfile *logupload.PermanentTelemetryProfile) (*logupload.PermanentTelemetryProfile, error) {
+func UpdatePermanentTelemetryProfile(r *http.Request, tenantId string, updatedProfile *logupload.PermanentTelemetryProfile) (*logupload.PermanentTelemetryProfile, error) {
+	if err := auth.ValidateWrite(r, updatedProfile.ApplicationType, auth.TELEMETRY_ENTITY); err != nil {
+		return nil, err
+	}
 	normalizeOnSaveAfterApproving(updatedProfile)
 	err := beforeUpdating(tenantId, updatedProfile)
 	if err != nil {
