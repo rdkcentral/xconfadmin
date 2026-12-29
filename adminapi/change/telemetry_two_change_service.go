@@ -579,9 +579,16 @@ func saveToApprovedAndCleanUpTelemetryTwoChange(r *http.Request, change *xwchang
 
 func cancelApprovedTelemetryTwoChangesByEntityId(r *http.Request, entityIdsToByCancelChanges []string, changeIdsToBeExcluded []string) error {
 	tenantId := xhttp.GetTenantId(r)
+	writeApplication, err := auth.CanWrite(r, auth.CHANGE_ENTITY)
+	if err != nil {
+		return err
+	}
 	for _, entityId := range entityIdsToByCancelChanges {
 		changes := GetTelemetryTwoChangesByEntityId(tenantId, entityId)
 		for _, change := range changes {
+			if !xshared.ApplicationTypeEquals(writeApplication, change.ApplicationType) {
+				continue
+			}
 			if !xwutil.Contains(changeIdsToBeExcluded, change.ID) {
 				if err := DeleteTelemetryTwoChange(r, tenantId, change.ID); err != nil {
 					return err
