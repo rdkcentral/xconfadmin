@@ -24,7 +24,6 @@ type AppMetrics struct {
 	responseSize             *prometheus.HistogramVec
 	requestSize              *prometheus.HistogramVec
 	reqsByModCounter         *prometheus.CounterVec
-	reqsByOriginCounter      *prometheus.CounterVec
 	cacheSyncCounter         *prometheus.CounterVec
 	cacheRefreshAllCounter   *prometheus.CounterVec
 	cacheRefreshTableCounter *prometheus.CounterVec
@@ -94,13 +93,6 @@ func NewMetrics() *AppMetrics {
 			},
 			[]string{"app", "module", "code"}, // app, module, status code
 		),
-		reqsByOriginCounter: prometheus.NewCounterVec(
-			prometheus.CounterOpts{
-				Name: "requests_by_origin",
-				Help: "A counter for total number of requests group by origin",
-			},
-			[]string{"app", "origin", "code"}, // app, origin, status code
-		),
 		cacheSyncCounter: prometheus.NewCounterVec(
 			prometheus.CounterOpts{
 				Name: "cache_sync_total",
@@ -126,7 +118,7 @@ func NewMetrics() *AppMetrics {
 	prometheus.MustRegister(metrics.inFlight, metrics.counter, metrics.duration,
 		metrics.extAPICounts, metrics.extAPIDuration,
 		metrics.responseSize, metrics.requestSize,
-		metrics.reqsByModCounter, metrics.reqsByOriginCounter,
+		metrics.reqsByModCounter,
 		metrics.cacheSyncCounter, metrics.cacheRefreshAllCounter, metrics.cacheRefreshTableCounter)
 	return metrics
 }
@@ -186,9 +178,6 @@ func (s *AppMetrics) UpdateAPIMetrics(r *http.Request, status int, startTime tim
 	vals = prometheus.Labels{"app": WebConfServer.AppName, "module": module, "code": statusCode}
 	metrics.reqsByModCounter.With(vals).Inc()
 
-	origin := r.Header.Get("Origin")
-	vals = prometheus.Labels{"app": WebConfServer.AppName, "origin": origin, "code": statusCode}
-	metrics.reqsByOriginCounter.With(vals).Inc()
 }
 
 func normalizeApplicationType(value string) string {
